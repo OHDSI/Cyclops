@@ -1,4 +1,5 @@
 library("testthat")
+library("survival")
 
 suppressWarnings(RNGversion("3.5.0"))
 
@@ -232,6 +233,45 @@ test_that("bounded pooled logistic regression equals lr on the expanded rows, at
     expect_identical(coef(fit(plr, algorithm = "ccd", convergenceType = "kkt", tolerance = 1e-10, threads = 2)),
                      coef(bounded))
     expect_equal(unname(coef(fit(plr))), unname(reference), tolerance = 1e-5)
+})
+
+test_that("cross-validation and multi-threaded Cox fits honour lower bounds identically across threads", {
+    set.seed(23)
+    n <- 400
+    p <- 16
+    x <- Matrix::Matrix(rnorm(n * p), n, p, sparse = TRUE)
+    beta <- c(0.9, -0.9, 0.7, -0.7, 0.5, -0.5, rep(0, p - 6))
+    y <- rbinom(n, 1, plogis(-0.2 + as.numeric(x %*% beta)))
+    cd <- convertToCyclopsData(data.frame(rowId = seq_len(n), y = y), x,
+                               modelType = "lr", addIntercept = TRUE, quiet = TRUE)
+    prior <- createPrior("laplace", exclude = 0, useCrossValidation = TRUE, lowerBound = 0)
+    cv1 <- fitCyclopsModel(cd, prior = prior, warnings = FALSE,
+                           control = createControl(noiseLevel = "silent", cvType = "auto",
+                                                   fold = 3, cvRepetitions = 1, seed = 7, threads = 1))
+    cv2 <- fitCyclopsModel(cd, prior = prior, warnings = FALSE,
+                           control = createControl(noiseLevel = "silent", cvType = "auto",
+                                                   fold = 3, cvRepetitions = 1, seed = 7, threads = 2))
+    expect_equal(cv1$return_flag, "SUCCESS")
+    expect_true(all(coef(cv1)[-1] >= 0))
+    expect_identical(cv2$variance, cv1$variance)
+    expect_identical(coef(cv2), coef(cv1))
+
+    xDense <- as.matrix(x)
+    time <- rexp(n, exp(as.numeric(xDense %*% beta)))
+    status <- rbinom(n, 1, 0.7)
+    cdCox1 <- createCyclopsData(Surv(time, status) ~ xDense, modelType = "cox")
+    cdCox2 <- createCyclopsData(Surv(time, status) ~ xDense, modelType = "cox")
+    coxPrior <- createPrior("laplace", useCrossValidation = TRUE, lowerBound = 0)
+    cox1 <- fitCyclopsModel(cdCox1, prior = coxPrior, warnings = FALSE,
+                            control = createControl(noiseLevel = "silent", cvType = "auto",
+                                                    fold = 3, cvRepetitions = 1, seed = 11, threads = 1))
+    cox2 <- fitCyclopsModel(cdCox2, prior = coxPrior, warnings = FALSE,
+                            control = createControl(noiseLevel = "silent", cvType = "auto",
+                                                    fold = 3, cvRepetitions = 1, seed = 11, threads = 2))
+    expect_equal(cox1$return_flag, "SUCCESS")
+    expect_true(all(coef(cox1) >= 0))
+    expect_identical(cox2$variance, cox1$variance)
+    expect_identical(coef(cox2), coef(cox1))
 })
 
 test_that("lower bounds are validated", {
