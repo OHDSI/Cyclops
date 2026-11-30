@@ -178,16 +178,20 @@ public:
 		return false;
 	}
 
-	// Parts of that dual for a penalized column with u = X_j' theta, theta = s a: the largest scale s within the column's
-	// constraint given the dot X_j' a (|u| <= lambda, or u <= lambda at a lower bound), and the conjugate of
-	// lambda |beta| restricted to beta >= lowerBound at u: 0, or -lowerBound (-u - lambda) when u < -lambda
+	// Parts of that dual for a column with u = X_j' theta, theta = s a: the largest scale s within the column's
+	// constraint given the dot X_j' a (|u| <= lambda, or u <= lambda at a lower bound), and the combined term
+	// beta * u - psi*(u), where psi*(u) = -lowerBound (-u - lambda) when lambda > 0, lowerBound finite and u < -lambda:
+	// written as (beta - lowerBound) * (u + lambda) - beta * lambda so active lowerBound * u terms cancel identically
 	static double dualScaleLimit(double scale, double dot, double lambda, double lowerBound) {
 		const double size = std::isfinite(lowerBound) ? dot : std::abs(dot);
 		return (lambda > 0.0 && size > 0.0) ? std::min(scale, lambda / size) : scale;
 	}
 
-	static double dualBoundConjugate(double u, double lambda, double lowerBound) {
-		return (std::isfinite(lowerBound) && u < -lambda) ? -lowerBound * (-u - lambda) : 0.0;
+	static double dualCoordinateTerm(double beta, double u, double lambda, double lowerBound) {
+		if (lambda > 0.0 && std::isfinite(lowerBound) && u < -lambda) {
+			return (beta - lowerBound) * (u + lambda) - beta * lambda;
+		}
+		return beta * u;
 	}
 
 	// threads for the second-order kernels alone (the logistic Hessian block), in cross-validation folds whose

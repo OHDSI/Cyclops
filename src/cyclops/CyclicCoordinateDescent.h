@@ -327,7 +327,7 @@ public:
 	// Profile and confint refits (Newton plan 2.9): the likelihood Hessian at the current coefficients, from which
 	// refits under "auto" / "newton" + "gap" take chord Newton steps with a certificate that allows for the lag.
 	// Inactive when the model has no second-order kernels, a free coefficient has a Laplace prior, or H is too large
-	void beginProfileReference();
+	void beginProfileReference(int profiledIndex = -1);
 	void endProfileReference();
 	void shareProfileReference(const CyclicCoordinateDescent& other);
 	// The reference a refit starts from: profile drivers pass each point the one its parent ended with, so that results
@@ -471,10 +471,11 @@ protected:
 	}
 
 	bool atLowerBound(int index, double beta) const {
-		return !lowerBound.empty() && beta <= lowerBound[index];
+		return !lowerBound.empty() && std::isfinite(lowerBound[index]) && beta <= lowerBound[index];
 	}
 
 	bool anyLowerBound() const; // a free coefficient with a finite lower bound
+	bool isOptimalAtBounds(); // one-sided kkt residual within roundoff without negative curvature
 
 	// The prior's kkt residual (CovariatePrior::getKktResidual()), one-sided at a lower bound: there the residual is the
 	// part of the right derivative of the objective that points below the bound

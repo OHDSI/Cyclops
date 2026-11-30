@@ -229,6 +229,9 @@ public:
 	}
 
 	double getDelta(GradientHessian gh,const DoubleVector& beta, const int index, CyclicCoordinateDescent& ccd) const {
+		if (gh.first == 0.0 && gh.second == 0.0) {
+			return 0.0;
+		}
 		return -(gh.first / gh.second); // No regularization
 	}
 

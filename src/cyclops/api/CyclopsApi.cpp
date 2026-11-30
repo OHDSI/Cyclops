@@ -763,14 +763,14 @@ struct Model::Impl {
         return indices;
     }
 
-    void applyPrior();
+    void applyPrior(const PriorOptions& candidate);
     void checkJeffreysIsApplicable() const;
     void applyOptions();
     void applyInterceptWarmStart();
     FitResult collectResult(double fitSeconds);
 };
 
-void Model::Impl::applyPrior() {
+void Model::Impl::applyPrior(const PriorOptions& candidate) {
     using namespace bsccs::priors;
 
     const std::size_t length = raw().getNumberOfCovariates();
@@ -778,8 +778,8 @@ void Model::Impl::applyPrior() {
     // Resolve the exclusion set. fitCyclopsModel() drops the intercept from
     // regularisation unless force_intercept is set; replicate that here so a
     // Python fit and an R fit penalise the same coefficients.
-    std::vector<std::int64_t> exclude = prior.exclude;
-    if (prior.kind != PriorKind::None && !prior.force_intercept &&
+    std::vector<std::int64_t> exclude = candidate.exclude;
+    if (candidate.kind != PriorKind::None && !candidate.force_intercept &&
         raw().getHasInterceptCovariate()) {
         const std::size_t index = raw().getHasOffsetCovariate() ? 1 : 0;
         const auto interceptId = raw().getColumnNumericalLabel(index);
@@ -788,30 +788,57 @@ void Model::Impl::applyPrior() {
         }
     }
 
-    const bool perCovariate = !prior.kinds.empty() || !prior.variances.empty();
+    const bool perCovariate = !candidate.kinds.empty() || !candidate.variances.empty();
     if (perCovariate) {
-        if (prior.kinds.size() != length || prior.variances.size() != length) {
+        if (candidate.kinds.size() != length || candidate.variances.size() != length) {
             throw CyclopsError("Per-covariate priors must supply one kind and one "
                                "variance per covariate");
         }
     }
 
     const bool anyJeffreys =
-        prior.kind == PriorKind::Jeffreys ||
-        std::find(prior.kinds.begin(), prior.kinds.end(), PriorKind::Jeffreys) !=
-            prior.kinds.end();
+        candidate.kind == PriorKind::Jeffreys ||
+        std::find(candidate.kinds.begin(), candidate.kinds.end(), PriorKind::Jeffreys) !=
+            candidate.kinds.end();
     if (anyJeffreys) checkJeffreysIsApplicable();
+
+    // Validate and build lower bounds before mutating ccd() or `this->prior`:
+    // one value bounds all but the intercept; the offset column is never bounded
+    const std::size_t estimated = length - betaOffset();
+    std::vector<double> bounds;
+    if (!candidate.lower_bounds.empty() && candidate.lower_bounds.size() != 1 &&
+        candidate.lower_bounds.size() != estimated) {
+        std::ostringstream stream;
+        stream << "lower_bounds must be one value or one per estimated coefficient ("
+               << estimated << " expected, " << candidate.lower_bounds.size() << " given)";
+        throw CyclopsError(stream.str());
+    }
+    if (std::any_of(candidate.lower_bounds.begin(), candidate.lower_bounds.end(),
+                    [](double b) { return std::isnan(b) || b > 0.0; })) { // before the intercept's bound is dropped
+        throw CyclopsError("Lower bounds must be 0 or negative (-inf for none)");
+    }
+    const bool anyBound = std::any_of(candidate.lower_bounds.begin(), candidate.lower_bounds.end(),
+                                      [](double b) { return !(b == -std::numeric_limits<double>::infinity()); });
+    if (anyBound) {
+        bounds.assign(length, -std::numeric_limits<double>::infinity());
+        for (std::size_t i = 0; i < estimated; ++i) {
+            bounds[betaOffset() + i] = candidate.lower_bounds.size() == 1 ? candidate.lower_bounds[0] : candidate.lower_bounds[i];
+        }
+        if (candidate.lower_bounds.size() == 1 && raw().getHasInterceptCovariate()) {
+            bounds[betaOffset()] = -std::numeric_limits<double>::infinity();
+        }
+    }
 
     JointPriorPtr jointPrior;
     if (perCovariate) {
-        auto first = CovariatePrior::makePrior(toPriorType(prior.kinds[0]),
-                                               prior.variances[0]);
+        auto first = CovariatePrior::makePrior(toPriorType(candidate.kinds[0]),
+                                               candidate.variances[0]);
         auto mixture = bsccs::make_shared<MixtureJointPrior>(first,
                                                              static_cast<int>(length));
         for (std::size_t i = 1; i < length; ++i) {
             mixture->changePrior(
-                CovariatePrior::makePrior(toPriorType(prior.kinds[i]),
-                                          prior.variances[i]),
+                CovariatePrior::makePrior(toPriorType(candidate.kinds[i]),
+                                          candidate.variances[i]),
                 static_cast<int>(i));
         }
         // The exclusion set still applies. R reaches its per-column branch only
@@ -825,10 +852,10 @@ void Model::Impl::applyPrior() {
         jointPrior = mixture;
     } else if (exclude.empty()) {
         jointPrior = bsccs::make_shared<FullyExchangeableJointPrior>(
-            CovariatePrior::makePrior(toPriorType(prior.kind), prior.variance));
+            CovariatePrior::makePrior(toPriorType(candidate.kind), candidate.variance));
     } else {
-        auto single = CovariatePrior::makePrior(toPriorType(prior.kind),
-                                                prior.variance);
+        auto single = CovariatePrior::makePrior(toPriorType(candidate.kind),
+                                                candidate.variance);
         auto mixture = bsccs::make_shared<MixtureJointPrior>(single,
                                                              static_cast<int>(length));
         auto noPrior = bsccs::make_shared<NoPrior>();
@@ -838,38 +865,13 @@ void Model::Impl::applyPrior() {
         jointPrior = mixture;
     }
 
-    ccd().setPrior(jointPrior);
-
-    // Lower bounds, as fitCyclopsModel() resolves createPrior(lowerBound): one
-    // value bounds all but the intercept; the offset column is never bounded
-    const std::size_t estimated = length - betaOffset();
-    std::vector<double> bounds;
-    if (!prior.lower_bounds.empty() && prior.lower_bounds.size() != 1 && prior.lower_bounds.size() != estimated) {
-        std::ostringstream stream;
-        stream << "lower_bounds must be one value or one per estimated coefficient ("
-               << estimated << " expected, " << prior.lower_bounds.size() << " given)";
-        throw CyclopsError(stream.str());
-    }
-    if (std::any_of(prior.lower_bounds.begin(), prior.lower_bounds.end(),
-                    [](double b) { return std::isnan(b) || b > 0.0; })) { // before the intercept's bound is dropped
-        throw CyclopsError("Lower bounds must be 0 or negative (-inf for none)");
-    }
-    const bool anyBound = std::any_of(prior.lower_bounds.begin(), prior.lower_bounds.end(),
-                                      [](double b) { return !(b == -std::numeric_limits<double>::infinity()); });
-    if (anyBound) {
-        bounds.assign(length, -std::numeric_limits<double>::infinity());
-        for (std::size_t i = 0; i < estimated; ++i) {
-            bounds[betaOffset() + i] = prior.lower_bounds.size() == 1 ? prior.lower_bounds[0] : prior.lower_bounds[i];
-        }
-        if (prior.lower_bounds.size() == 1 && raw().getHasInterceptCovariate()) {
-            bounds[betaOffset()] = -std::numeric_limits<double>::infinity();
-        }
-    }
     try {
         ccd().setLowerBounds(bounds);
     } catch (const std::exception& e) {
         throw CyclopsError(e.what());
     }
+    ccd().setPrior(jointPrior);
+    prior = candidate;
 }
 
 void Model::Impl::checkJeffreysIsApplicable() const {
@@ -1076,14 +1078,13 @@ std::unique_ptr<Model> Model::create(ModelData& data,
 
     // CyclicCoordinateDescent is constructed without a prior, so install the
     // default immediately: getPriorInfo() and getHyperprior() dereference it.
-    self->impl_->applyPrior();
+    self->impl_->applyPrior(self->impl_->prior);
     self->impl_->applyOptions();
     return self;
 }
 
 void Model::set_prior(const PriorOptions& prior) {
-    impl_->prior = prior;
-    impl_->applyPrior();
+    impl_->applyPrior(prior);
 }
 
 void Model::set_options(const FitOptions& options) {

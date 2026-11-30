@@ -1630,7 +1630,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	// Profile and confint refits (2.9): chord Newton steps on the reference Hessian, at most 8, before the usual
 	// driver and its cost estimates
 	if (profileActive && profileReference && convergenceType == GAP && algorithmType != AlgorithmType::CCD &&
-			!context.anyLaplace && !saturated()) {
+			!context.anyLaplace && !context.bounded && !saturated()) {
 		for (int chord = 0; chord < 8 && iteration < maxIterations; ++chord) {
 			++iteration;
 			++convergenceReport.newtonIterations;
@@ -1815,6 +1815,8 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	int certifyAfter = 0;
 	int certifyFailures = 0;
 	double R = NAN;
+	double lastCheckedR = NAN;
+	int rStallCycles = 0;
 	double gHat = NAN;
 	std::vector<double> decreases;
 	lastReturnFlag = MAX_ITERATIONS;
@@ -1855,9 +1857,12 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 			const bool dual = context.dualEligible && dualGap(context, &gap); // at the coefficients returned
 			if (kktGuided && context.allStrong) { // R at the coefficients returned (the kkt-guided sweeps do not keep it)
 				std::vector<double> gradient;
-				if (modelSpecifics.fullGradient(context.F, gradient)) R = strongConvexityBound(context, gradient);
+				if (modelSpecifics.fullGradient(context.F, gradient)) {
+					R = strongConvexityBound(context, gradient);
+					convergenceReport.R = R;
+				}
 			}
-			finish(MAX_ITERATIONS, "none", context.allNormal ? R : (dual ? gap :
+			finish(MAX_ITERATIONS, "none", context.allStrong ? R : (dual ? gap :
 				(std::isfinite(convergenceReport.lambda2Half) ? convergenceReport.lambda2Half : gHat)));
 			break;
 		}
@@ -2021,6 +2026,10 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 					if (modelSpecifics.fullGradient(context.F, gradient)) {
 						R = strongConvexityBound(context, gradient);
 						convergenceReport.R = R;
+						if (std::isnan(R)) {
+							finish(ILLCONDITIONED, "none", NAN);
+							break;
+						}
 						if (R <= context.tauEff) {
 							finish(SUCCESS, "R", R);
 							break;
@@ -2035,6 +2044,18 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				// a bound that no longer halves while the kkt criterion fell tenfold is at the rounding floor (as dualStop()'s):
 				// stop there
 				const double kktNow = getKktCriterion();
+				// If R overflowed to +Inf on a bounded fit (e.g. huge normal variance), tighten kktTolerance until the
+				// floor rather than entering a curvature-less legacyCertify loop
+				if (context.allStrong && context.bounded && std::isinf(bound)) {
+					if (kktTolerance <= 1e-12 || !affordable(2.0 * decadeCycles)) {
+						finish(SUCCESS, "none", estimate);
+						break;
+					}
+					kktTolerance = std::max(std::min(kktTolerance, kktNow) * 1e-2, 1e-12);
+					kktConsecutive = 0;
+					interceptFloor = std::min(interceptFloor, kktTolerance);
+					continue;
+				}
 				// (the kkt tolerance tightens from the criterion, so it falls tenfold between stops, except at its floor)
 				if (std::isfinite(bound) && std::isfinite(lastBound) && bound > 0.5 * lastBound &&
 						(kktNow <= 0.1 * lastStopKkt || kktTolerance <= 1e-12)) {
@@ -2062,6 +2083,12 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				}
 				if (!std::isfinite(std::min(ccdCycles, newtonCycles)) && !gapFromDefaults) {
 					legacyCertify = true; // a given "gap" is certified, by the curvature certificates below
+					activeSetEvery = 0;
+					nextCycleFull = true;
+					decreases.clear(); // do not mix active-set multi-cycle epochs with full sweeps
+					gHat = (decrease == 0.0) ? 0.0 : std::numeric_limits<double>::infinity();
+					lastCheckedR = NAN;
+					rStallCycles = 0;
 					if (!context.bounded) prepareNewton();
 					certifyAfter = cycles;
 				} else if (!std::isfinite(std::min(ccdCycles, newtonCycles)) || !affordable(std::min(ccdCycles, newtonCycles))) {
@@ -2094,7 +2121,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		// estimate reads at most a few times low, E16); every 16th cycle computes it regardless, since the estimate
 		// reads far too high where the rate nears 1
 		const bool farAway = std::isfinite(gHat) && gHat > 1e3 * context.tauEff && cycles > 1 && cycles % 16 != 0;
-		if (context.allStrong && !farAway && !kktGuided) {
+		if (context.allStrong && !farAway && (!kktGuided || legacyCertify)) {
 			std::vector<double> gradient;
 			if (modelSpecifics.fullGradient(context.F, gradient)) {
 				R = strongConvexityBound(context, gradient);
@@ -2155,9 +2182,29 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		// the memory budget (Newton-CG) or under lower bounds: the estimate stops the fit, with the duality gap where it
 		// applies (all-normal fits have R, above)
 		const bool noCurvature = context.conjugateGradient || context.bounded;
-		if ((!kktGuided || legacyCertify) && convergenceType == GAP && noCurvature && !context.allNormal &&
+		if ((!kktGuided || legacyCertify) && convergenceType == GAP && noCurvature && !context.allStrong &&
 				cycles >= stopFrom && gHat <= context.tauEff && !stepsLimited) {
 			if (stopOnEstimate()) break;
+		}
+		if ((!kktGuided || legacyCertify) && convergenceType == GAP && noCurvature && context.allStrong &&
+				cycles >= stopFrom && gHat <= context.tauEff && !stepsLimited) {
+			// All-strong fits without curvature certificates certify via R above; if R stalls at a rounding floor
+			// (weak normal prior or tight tolerance), stop uncertified rather than spinning until maxIterations
+			if (std::isfinite(R)) {
+				if (decrease == 0.0 || (std::isfinite(lastCheckedR) && R > 0.5 * lastCheckedR)) {
+					++rStallCycles;
+				} else {
+					rStallCycles = 0;
+				}
+				lastCheckedR = R;
+				if (rStallCycles >= 2) {
+					finish(SUCCESS, "none", R);
+					break;
+				}
+			} else if (decrease == 0.0 && ++rStallCycles >= 2) {
+				finish(SUCCESS, "none", gHat);
+				break;
+			}
 		}
 		if ((!kktGuided || legacyCertify) && convergenceType == GAP && !noCurvature && cycles >= stopFrom && cycles >= certifyAfter &&
 				!stepsLimited) {
@@ -2300,11 +2347,25 @@ std::shared_ptr<const CyclicCoordinateDescent::ProfileReference> CyclicCoordinat
 	return reference;
 }
 
-void CyclicCoordinateDescent::beginProfileReference() {
+void CyclicCoordinateDescent::beginProfileReference(int profiledIndex) {
 	profileActive = false;
 	profileReference.reset();
 	profileFactor.reset();
 	if (!modelSpecifics.supportsSecondOrder() || usingGPU || usingCUDA || syncCV) {
+		return;
+	}
+	// Profiling fixes at most one coefficient: if another free coefficient remains bounded, every refit runs CCD
+	// without chord Newton steps, so skip building the dense reference Hessian
+	int boundedFree = 0;
+	for (size_t j = 0; j < lowerBound.size(); ++j) {
+		if (!fixBeta[j] && std::isfinite(lowerBound[j])) {
+			if (profiledIndex >= 0 && static_cast<int>(j) != profiledIndex) {
+				return;
+			}
+			++boundedFree;
+		}
+	}
+	if (boundedFree >= 2) {
 		return;
 	}
 	// The mode's reference survives between profile calls on the same fit (the adaptive profile calls in batches),
