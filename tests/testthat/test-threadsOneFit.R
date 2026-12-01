@@ -41,11 +41,45 @@ threadLr <- function() {
 }
 
 threadFit <- function(data, threads, algorithm = "auto", weights = NULL, maxIterations = 50, exclude = c(0, 1000, 1001),
-                      variance = 0.05) {
+                      variance = 0.05, tolerance = NULL, convergenceType = NULL) {
     fitCyclopsModel(data, prior = createPrior("laplace", variance = variance, exclude = exclude), weights = weights,
                     control = createControl(algorithm = algorithm, maxIterations = maxIterations, threads = threads,
+                                            tolerance = tolerance, convergenceType = convergenceType,
                                             noiseLevel = "silent"),
                     forceNewObject = TRUE)
+}
+
+# The parent form of threadPlr(): 2500 parents with 1-3 pieces (about 5000 subjects) that cut the parent's intervals
+# (1 to 1-3), the event (if any) in the last piece; parent indicators 1-12 (1 and 2 in about 95% of parents, whose 2400
+# entries stand for about 5000 pieces; the others sparse, so some parents have none), a subject indicator 13, the
+# linear and 0/1 bases and the interaction of parent indicator 1 with the linear basis. "copied": the parents'
+# values on each of their pieces
+threadPlrParents <- function(form = c("parent", "copied")) {
+    form <- match.arg(form)
+    set.seed(35)
+    nParents <- 2500
+    pieces <- sample(1:3, nParents, TRUE)
+    k <- sequence(pieces)
+    n <- rep(pieces, pieces)
+    last <- rep(pmax(pieces, sample(1:3, nParents, TRUE)), pieces)
+    outcomes <- data.frame(rowId = seq_along(k), parentId = rep(seq_len(nParents), pieces),
+                           entry = 1 + floor((k - 1) * last / n), exit = floor(k * last / n))
+    outcomes$y <- rep(rbinom(nParents, 1, 0.3), pieces) * (k == n)
+    X <- matrix(rbinom(nParents * 12, 1, 0.1), nParents, 12)
+    X[, 1:2] <- rbinom(2 * nParents, 1, 0.95)
+    baseline <- data.frame(parentId = row(X)[X == 1], covariateId = col(X)[X == 1], covariateValue = 1)
+    covariates <- data.frame(rowId = outcomes$rowId, covariateId = 13, covariateValue = rbinom(nrow(outcomes), 1, 0.3))
+    covariates <- covariates[covariates$covariateValue == 1, ]
+    timeBasis <- rbind(data.frame(interval = 1:3, covariateId = 1000, covariateValue = (1:3) / 3),
+                       data.frame(interval = 1, covariateId = 1001, covariateValue = 1))
+    map <- data.frame(covariateId = 1, timeCovariateId = 1000, interactionId = 2000)
+    if (form == "copied") {
+        copies <- merge(outcomes[, c("rowId", "parentId")], baseline)
+        return(convertToCyclopsData(outcomes, rbind(covariates, copies[, c("rowId", "covariateId", "covariateValue")]),
+                                    modelType = "plr", timeBasis = timeBasis, timeEffectMap = map, quiet = TRUE))
+    }
+    convertToCyclopsData(outcomes, covariates, modelType = "plr", timeBasis = timeBasis, timeEffectMap = map,
+                         quiet = TRUE, parentCovariates = baseline)
 }
 
 expectSameFit <- function(a, b) {
@@ -69,6 +103,34 @@ test_that("plr: coordinate descent on 1 and 3 threads is the same, with the same
     expectSameFit(three, one)
     expect_gt(one$zeroCertificates, 0)
     expect_identical(three$zeroCertificates, one$zeroCertificates)
+})
+
+test_that("plr parent rows: one fit on 1 and 3 threads is the same, and equals the copied pieces", {
+    fit <- function(data, threads) threadFit(data, threads, tolerance = 1E-11, convergenceType = "gap")
+    parent <- threadPlrParents("parent")
+    one <- fit(parent, 1)
+    expect_gt(one$convergence$newtonIterations, 0)
+    expectSameFit(fit(parent, 3), one)
+    expect_equal(coef(one), coef(fit(threadPlrParents("copied"), 1)), tolerance = 1E-10)
+})
+
+test_that("plr parent rows: coordinate descent with certified zero steps", {
+    # 1 and 3 threads (the dense parent columns' gradients and updates on the threads), every certified visit checked
+    Sys.setenv(CYCLOPS_ZVERIFY = "1")
+    on.exit(Sys.unsetenv("CYCLOPS_ZVERIFY"))
+    fit <- function(data, threads) {
+        threadFit(data, threads, algorithm = "ccd", variance = 0.001, maxIterations = 1000, tolerance = 1E-12,
+                  convergenceType = "gradient")
+    }
+    parent <- threadPlrParents("parent")
+    one <- fit(parent, 1)
+    three <- fit(parent, 3)
+    expectSameFit(three, one)
+    expect_gt(one$zeroCertificates, 0)
+    expect_identical(three$zeroCertificates, one$zeroCertificates)
+    copied <- fit(threadPlrParents("copied"), 1)
+    expect_gt(copied$zeroCertificates, 0)
+    expect_equal(coef(one), coef(copied), tolerance = 1E-10)
 })
 
 lr <- threadLr()

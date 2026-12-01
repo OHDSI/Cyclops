@@ -407,6 +407,20 @@ Changes:
    `algorithm = "auto"` runs coordinate descent (for logistic regression under `"gap"`, the coordinate descent of
    59 with its certificates), and `"newton"` is an error. Laplace and elastic-net logistic fits agree with
    `glmnet(lower.limits = , standardize = FALSE)` to its accuracy. In Python: `Prior(lower_bound = )`
+62. `convertToCyclopsData(..., parentCovariates = )` for `plr` models: subjects (for example the pieces of a person's
+   follow-up) that share an outcome column `parentId` (consecutive in `rowId` order) take the covariates of
+   `parentCovariates` (columns `parentId`, `covariateId`, `covariateValue`) once per parent, and the fit is that of the
+   same data with each parent's values copied to each of its subjects (tests to 1e-10), in less memory and time. The
+   time-basis columns and the interactions of `timeEffectMap`, which may then name only parent covariates, are stored
+   once per parent too, as are the engine's time slots, the parent's part of the linear predictor (one `exp()` per
+   parent in an update of a parent column or of the intercept), the Newton layout and the Hessian's sums over a
+   parent's pairs. Weights, offsets, cross-validation folds, bootstrap samples and robust-variance clusters stay per
+   subject (by `subjectId`, else `rowId`). `convertToLongOutcome()` carries `subjectId` and `parentId`. Other model
+   types, `normalize` and time effects on subject covariates are refused; `summary()`, `reduce()`,
+   `getUnivariableCorrelation()` and `getUnivariableSeparability()` count stored entries. With `parentCovariates`,
+   a `covariateId` that is NA (in either table, after rows not in the outcomes are dropped) or not a whole number is
+   an error. Data without `parentCovariates` fit bitwise as before, except the long outcomes of
+   `convertToLongOutcome()` for outcomes with a `subjectId`, which now keep it and so fit by subject
 
 Cyclops v3.8.0
 ==============

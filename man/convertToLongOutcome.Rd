@@ -9,12 +9,13 @@ convertToLongOutcome(outcomes)
 \arguments{
 \item{outcomes}{A data frame with one row per subject and columns \code{rowId}, \code{entry} and \code{exit}
 (the first and last intervals at risk, positive integers) and \code{y} (1 if the event is in
-interval \code{exit}), and optionally \code{weights} and \code{offset}.}
+interval \code{exit}), and optionally \code{weights}, \code{offset}, \code{subjectId} and
+\code{parentId}.}
 }
 \value{
 A data frame with one row per subject and interval, sorted by \code{rowId} and \code{interval}, with
-columns \code{rowId}, \code{interval}, \code{y} (1 in the event's interval only) and the subject's \code{weights}
-and \code{offset}, if given.
+columns \code{rowId}, \code{interval}, \code{y} (1 in the event's interval only) and the subject's \code{weights},
+\code{offset}, \code{subjectId} and \code{parentId}, if given.
 }
 \description{
 \code{convertToLongOutcome} expands the outcomes of a pooled logistic regression (\code{modelType = "plr"})

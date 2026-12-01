@@ -68,6 +68,10 @@ isSorted <- function(data, columnNames, ascending = rep(TRUE, length(columnNames
 #'                      (complementary log-log, a grouped-time proportional hazards model). Cloglog fits run on
 #'                      coordinate descent, so with correlated time-basis columns they need a tighter \code{tolerance}
 #'                      in \code{\link{createControl}} (e.g. 1e-10); their \code{vcov()} is the observed information
+#' @param parentCovariates For \code{"plr"} models, an optional data frame (or \code{tbl}) with columns
+#'                      \code{parentId}, \code{covariateId} and \code{covariateValue}: covariates of the parents of the
+#'                      subjects (an outcome column \code{parentId} gives each subject's parent), stored once per parent
+#'                      instead of on each subject; see Details
 #'
 #' @details
 #' These columns are expected in the outcome object:
@@ -128,6 +132,19 @@ isSorted <- function(data, columnNames, ascending = rep(TRUE, length(columnNames
 #' \code{rowId}) groups subjects further, e.g. the clones of one person: folds then never split a \code{subjectId}
 #' and the robust variance is clustered by it. Predictions are not yet implemented.
 #'
+#' With \code{parentCovariates}, subjects (e.g. the pieces of a person's follow-up) share a parent (the person),
+#' given by an outcome column \code{parentId} (numeric, constant within a \code{rowId}); the subjects of a parent
+#' must be consecutive in \code{rowId} order. The value of covariate \code{c} for parent \code{p} stands for every
+#' subject whose \code{parentId} is \code{p}: the fit is that of the same data with each parent's values copied to
+#' each of its subjects, in less memory. The time-basis columns and the interactions of \code{timeEffectMap} are
+#' stored once per parent too, so \code{timeEffectMap} can name only parent covariates (the covariates of the
+#' subjects enter as main effects), and the covariate ids of \code{covariates} and \code{parentCovariates} must be
+#' distinct. A parent may have no \code{parentCovariates}. Weights, offsets, \code{subjectId}, cross-validation
+#' folds, bootstrap samples and robust clusters stay per subject (by \code{subjectId}, else by \code{rowId}); give
+#' \code{subjectId = parentId} to keep a parent's subjects together. \code{normalize} is not available with
+#' \code{parentCovariates}; \code{summary()}, \code{reduce()}, \code{getUnivariableCorrelation()} and
+#' \code{getUnivariableSeparability()} count the stored entries, so a parent covariate once per parent.
+#'
 #' @return
 #' An object of type cyclopsData
 #'
@@ -163,7 +180,8 @@ convertToCyclopsData <- function(outcomes,
                                  floatingPoint = 64,
                                  timeBasis = NULL,
                                  link = "logit",
-                                 fineGrayCensoring = NULL) {
+                                 fineGrayCensoring = NULL,
+                                 parentCovariates = NULL) {
     UseMethod("convertToCyclopsData")
 }
 
@@ -196,7 +214,8 @@ convertToCyclopsData.data.frame <- function(outcomes,
                                             floatingPoint = 64,
                                             timeBasis = NULL,
                                             link = "logit",
-                                            fineGrayCensoring = NULL) {
+                                            fineGrayCensoring = NULL,
+                                            parentCovariates = NULL) {
     if (!is.null(checkSorting))
         warning("The 'checkSorting' argument has been deprecated. Sorting is now always checked")
 
@@ -206,9 +225,9 @@ convertToCyclopsData.data.frame <- function(outcomes,
 
     if (modelType == "plr") {
         return(.convertToPooledCyclopsData(outcomes, covariates, timeBasis, timeEffectMap, addIntercept,
-                                           checkRowIds, normalize, quiet, floatingPoint, link))
+                                           checkRowIds, normalize, quiet, floatingPoint, link, parentCovariates))
     }
-    .checkPooledArguments(modelType, timeBasis, link)
+    .checkPooledArguments(modelType, timeBasis, link, parentCovariates)
 
     outcomes <- .renameEndTime(outcomes)
 
@@ -453,7 +472,8 @@ convertToCyclopsData.tbl_dbi <- function(outcomes,
                                          floatingPoint = 64,
                                          timeBasis = NULL,
                                          link = "logit",
-                                         fineGrayCensoring = NULL) {
+                                         fineGrayCensoring = NULL,
+                                         parentCovariates = NULL) {
     if (!is.null(checkSorting))
         warning("The 'checkSorting' argument has been deprecated. Sorting is now always checked")
 
@@ -461,9 +481,10 @@ convertToCyclopsData.tbl_dbi <- function(outcomes,
         return(.convertToPooledCyclopsData(collect(outcomes), collect(covariates),
                                            if (is.null(timeBasis)) NULL else collect(timeBasis),
                                            if (is.null(timeEffectMap)) NULL else collect(timeEffectMap),
-                                           addIntercept, checkRowIds, normalize, quiet, floatingPoint, link))
+                                           addIntercept, checkRowIds, normalize, quiet, floatingPoint, link,
+                                           if (is.null(parentCovariates)) NULL else collect(parentCovariates)))
     }
-    .checkPooledArguments(modelType, timeBasis, link)
+    .checkPooledArguments(modelType, timeBasis, link, parentCovariates)
 
     outcomes <- .renameEndTime(outcomes)
 
@@ -695,8 +716,12 @@ convertToCyclopsData.tbl_dbi <- function(outcomes,
     names
 }
 
-# timeBasis and link are for plr models only
-.checkPooledArguments <- function(modelType, timeBasis, link) {
+# timeBasis, link and parentCovariates are for plr models only
+.checkPooledArguments <- function(modelType, timeBasis, link, parentCovariates = NULL) {
+    if (!is.null(parentCovariates)) {
+        stop("parentCovariates are for plr models only; modelType = \"", modelType, "\" has no parent rows",
+             call. = FALSE)
+    }
     if (!is.null(timeBasis) || !identical(link, "logit")) {
         warning("timeBasis and link are for plr models only; modelType = \"", modelType, "\" ignores them",
                 call. = FALSE)
