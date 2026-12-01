@@ -197,7 +197,7 @@ void AbstractCrossValidationDriver::drive(
     }
 	// End of multi-thread set-up
 
-	// Threads beyond the folds in parallel go to each fold's logistic (lr, plr) second-order kernels (the Hessian block,
+	// Threads beyond the folds in parallel go to each fold's second-order kernels (lr, plr, cox: the Hessian block,
 	// the full gradient, passes over the rows), whose results do not depend on their threads. Coordinate descent in a
 	// fold keeps one: a plr fold's large columns on its spare threads were no faster and took more CPU (10 folds on 20
 	// threads, a CCW model)
@@ -325,6 +325,13 @@ double AbstractCrossValidationDriver::doCrossValidationStep(
 	}
 	if (arguments.foldTolerance > 0.0) {
 		foldModeFinding.tolerance = arguments.foldTolerance;
+	}
+	if (arguments.foldsFromDefaults && arguments.foldConvergenceType == GAP &&
+			foldModeFinding.algorithmType == AlgorithmType::AUTO) { // (the search's folds, not the refits for predictions)
+		foldModeFinding.kktGuidedTolerance = 3E-3; // "auto" from the defaults: folds stop as coordinate descent's do
+		foldModeFinding.certificationBudget = 0.0;
+	} else if (arguments.foldConvergenceType == GAP) {
+		foldModeFinding.certificationBudget = -1.0; // a fold criterion given: the folds certify it
 	}
 	if (arguments.foldMaxIterations > 0) {
 		foldModeFinding.maxIterations = arguments.foldMaxIterations;

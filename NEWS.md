@@ -350,7 +350,55 @@ Changes:
    stores and reloads its running sum. The terms are added in the same order and rounded the same way, so results
    are bitwise unchanged. A normal-prior `lr` fit (100,000 rows, 13,000 columns, 18 million values; `"auto"`, Newton)
    takes 11.0 s instead of 12.3 s on 1 thread and 10.8 s instead of 12.2 s on 4; Laplace fits are unchanged
-54. `convertToCyclopsData(..., parentCovariates = )` for `plr` models: subjects (for example the pieces of a person's
+54. `convertToCyclopsData()` from data frames needs much less memory beyond its input: it reads the covariate vectors
+   in place instead of copying them (into `integer64` vectors and again into C++), and sorts unsorted `lr` and `pr`
+   covariates through a permutation instead of a sorted copy. With 26 million covariate values (100,000 rows,
+   20,000 covariates) the process peak fell from 1.96 GB to 0.82 GB for covariates sorted by `covariateId` and
+   `rowId`, and from 2.57 GB to 1.04 GB for covariates sorted by `rowId`. The batches of an `Andromeda` table are read
+   in place too. The data, and so every fit, are the same as before
+55. `convertToCyclopsData()` takes `lr` and `pr` covariates as a sparse matrix (`dgCMatrix`, `lgCMatrix` or
+   `ngCMatrix`, one row per outcome row, column `j` the covariate with id `j`), read in place without a data frame of
+   its entries; the data equal those of that data frame. With 26 million binary values (100,000 rows, 20,000 columns),
+   converting took 0.08 GB beyond the matrix and 0.3 s, against 0.28 GB and 0.7 s through a data frame of the entries
+   (1.25 GB and 3.6 s before item 54)
+56. a prior with one variance per covariate (`createPrior(priorType = c(...), variance = c(...))`) is set up in time
+   linear in the number of covariates; it was quadratic, in `fitCyclopsModel()` and again for each fit that merges
+   duplicate columns (`mergeDuplicates`, the default under `algorithm = "auto"`). With 18,933 covariates a LASSO fit
+   took 0.094 s instead of 0.032 s, and 0.25 s instead of 0.064 s under `"auto"`. `fit$prior_info` (and `print(fit)`)
+   lists at most the first 100 priors of a fit, then their number: listing every prior took about 6 ms per fit with
+   18,933 covariates
+57. extra adaptive intercept steps (`fitter = "super"`) keep within the intercept's step bound without widening it: from a
+   start with most rows saturated (an intercept of -800 or 100), each bounded step doubled the bound, several times a
+   cycle, and the fit diverged to `NaN`
+58. a covariate whose values are all `NaN` (FeatureExtraction can give a value covariate `NaN` in every row) and that a
+   Laplace prior holds at 0 no longer makes the `"kkt"` stop of `fitter = "super"` return `ILLCONDITIONED`: its
+   gradient is `NaN`, but a coefficient held at 0 does not move
+59. logistic regression under `algorithm = "auto"` (the default) with a prior that has no L1 part (ridge, per-covariate
+   normal variances) runs the coordinate descent of `fitter = "super"` (active-set cycling, adaptive and lazy intercept
+   steps) and takes Newton steps only once coordinate descent has spent what four of them cost and is projected to need
+   much more, or stalls. Its `"kkt"` stop (1e-4; 3e-3 in cross-validation folds) triggers the `"gap"` certificate: one
+   pass for R, and past it the cheaper of Newton steps and more coordinate descent. When `"gap"` comes from the
+   defaults, certifying past the `"kkt"` stop may cost a tenth of the fit's work (or about a millisecond); beyond that
+   the fit stops there, as coordinate descent does, with `fit$convergence$certificate = "none"` and the bound it has. An
+   explicit `convergenceType = "gap"` certifies as before. Its cross-validation folds (when no fold criterion is given)
+   stop where coordinate descent's do, without a certificate, and it merges duplicate columns only when
+   `mergeDuplicates = TRUE`. Laplace and elastic-net priors keep the Newton-first path of "auto", and its default of
+   merging duplicates; an explicit `algorithm = "ccd"` with `"gap"` runs this coordinate descent whatever the prior
+   (it takes no Newton steps, so it never warns about `newtonMemoryBudget` (43)). The same settings apply under every
+   fitter but `"legacy"`. On 8 real prediction tasks (47,000 to 300,000 persons, 2,200 to 7,400 columns, one thread),
+   ridge fits took 31 s instead of 48 s in total (0.39 to 1.15 times the earlier time per task), with coefficients
+   within 6e-5 of the earlier ones and the same held-out AUC; Laplace fits and their cross-validations were unchanged. `plr` takes the same path,
+   so it still takes lr's steps on its expanded rows (with `plrCostModel = "lr"`; item 47)
+60. under `fitter = "super"` (and the `"gap"` criterion of `algorithm = "auto"`), logistic (and `plr`) fits whose penalized coefficients all
+   have normal priors (ridge, per-covariate variances), with at least 1,000 free covariates, visit the coordinates in a new
+   seeded order each cycle (smaller fits, such as refits on a selected support, keep the cyclic order). With binary
+   covariates every coupling between columns is non-negative, the unfavourable case for the cyclic order, and nested or
+   near-duplicate columns (concept rollups, overlapping time windows) at weak penalties then shrink the error along their
+   contrast by nearly the same factor every cycle. On a simulated claims design shaped like a 85,000-person training set
+   (12,000 columns, 300 non-zeros per row), fold fits at weak penalties took 1.9-2.9 times fewer seconds, and a whole
+   ridge cross-validation 1.7 times fewer, with the same selected variance. Results do not depend on threads; the default
+   fitter keeps the cyclic order (as `"legacy"`)
+61. `convertToCyclopsData(..., parentCovariates = )` for `plr` models: subjects (for example the pieces of a person's
    follow-up) that share an outcome column `parentId` (consecutive in `rowId` order) take the covariates of
    `parentCovariates` (columns `parentId`, `covariateId`, `covariateValue`) once per parent, and the fit is that of the
    same data with each parent's values copied to each of its subjects (tests to 1e-10), in less memory and time. The

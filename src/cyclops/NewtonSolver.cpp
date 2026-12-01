@@ -968,7 +968,7 @@ double CyclicCoordinateDescent::strongConvexityBound(const NewtonContext& contex
 	return 0.5 * sum;
 }
 
-bool CyclicCoordinateDescent::proxFitsDense(const std::vector<int>& W) {
+double CyclicCoordinateDescent::proxDenseBytes(const std::vector<int>& W) const {
 	const double width = static_cast<double>(W.size());
 	double entries = 0.0;
 	// (plr's copy of X_W is by subject, bounded by the nonzeros of X plus K per intercept or basis column: counted
@@ -980,10 +980,18 @@ bool CyclicCoordinateDescent::proxFitsDense(const std::vector<int>& W) {
 				static_cast<double>(hXI.getNumberOfEntries(j));
 		}
 	}
-	const double bytes = 24.0 * width * width + 12.0 * entries;
+	return 24.0 * width * width + 12.0 * entries;
+}
+
+void CyclicCoordinateDescent::recordBudgetRefusal(double bytes) {
 	if (bytes > newtonMemoryBudget && !(bytes <= convergenceReport.budgetBytes)) {
 		convergenceReport.budgetBytes = bytes; // R warns when this left the fit without Newton steps
 	}
+}
+
+bool CyclicCoordinateDescent::proxFitsDense(const std::vector<int>& W, bool record) {
+	const double bytes = proxDenseBytes(W);
+	if (record) recordBudgetRefusal(bytes);
 	return bytes <= newtonMemoryBudget;
 }
 
@@ -1076,7 +1084,7 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 	// Inner cyclic CD on the model, a seed for the face solve below: it stops at 0.01 max r or after 1,000 sweeps, and
 	// early once its support and signs have held for 5 sweeps with moves below 0.1 max r (signs alone can hold while mass
 	// still moves between collinear columns). The early stop counts on the face solve finishing in cheap rounds on the
-	// kept factor, so it is off after a face solve that needed rank-deficient rounds (each an O(m^3) factorization)
+	// kept factor, so it is off after a face solve that needed unseated or repeated rank-deficient O(m^3) rounds
 	Eigen::VectorXd z = bw;
 	Eigen::VectorXd q = Eigen::VectorXd::Zero(w); // H (z - b)
 	int settled = 0;
@@ -1109,12 +1117,13 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 		}
 	}
 
-	// Exact signed active-set face solve, from the inner support and signs. The Cholesky factor of the face matrix is
-	// kept across rounds (newton::FaceFactor): an entering coordinate costs a triangular solve and a leaving one a
-	// rank-one update, O(m^2) each, not a new O(m^3) factorization. A round without the factor (the first, or a face it
-	// cannot hold) uses SymmetricSolve, which handles singular faces. Every violator enters at once
+	// Exact signed active-set face solve, from the inner support and signs. The Cholesky factor of the face's
+	// independent basis is kept across rounds (newton::FaceFactor), alongside any linearly dependent columns: an
+	// entering coordinate costs a triangular solve and a leaving one a rank-one update, O(m^2) each (or O(|D| m^2)
+	// on a singular face), not a new O(m^3) factorization. A round without the factor (the first, or a face whose
+	// dependent set grew too large or lost conditioning) uses SymmetricSolve. Every violator enters at once
 	bool exact = false;
-	const int rankDeficientBefore = convergenceReport.rankDeficientFaceRounds;
+	int unseatedRankDeficientRounds = 0;
 	{
 		Eigen::VectorXd zf = z;
 		std::vector<int> sign(w, 0);
@@ -1127,41 +1136,97 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 			}
 		}
 		newton::FaceFactor factor(static_cast<Eigen::Index>(w));
-		bool factored = false; // the first round's SymmetricSolve seats the factor when the face is conditioned
+		bool factored = false; // the first round's SymmetricSolve seats the factor (full-rank or rank-revealing)
+		bool skipSeat = false; // suppress re-seating immediately after solveWithDependent/refinement rejected the same face
+		bool stallRetried = false; // allow at most one complete-pivoting retry per unchanged face if kept-factor refinement stalls
 		Eigen::VectorXd gm = gw + H * (zf - bw);
 		Eigen::VectorXd dz = Eigen::VectorXd::Zero(w);
 		double lastResidual = std::numeric_limits<double>::infinity();
-		// Rounds on the kept factor cost O(m^2), and a solve can need a few per coordinate of W (all violators enter at
-		// once, then leave as they block); a round without it refactorizes, O(m^3), and keeps the budget of 200
+		// Rounds on the kept factor cost O(m^2) (or O(|D| m^2) on a singular face), and a solve can need a few per
+		// coordinate of W (all violators enter at once, then leave as they block); unseated rounds refactorize O(m^3),
+		// tapered smoothly on large faces so a pathological face cannot burn 200 O(m^3) factorizations
 		const int maxRounds = 3 * std::max(200, static_cast<int>(w));
+		const int maxFallbackRounds = (w <= 512) ? 200 : ((w <= 1024) ? 60 : 20);
 		int fallbackRounds = 0;
 		for (int iteration = 0; iteration < maxRounds; ++iteration) {
-			if (!factored && ++fallbackRounds > 200) break;
+			if (!factored && ++fallbackRounds > maxFallbackRounds) break;
 			++convergenceReport.faceRounds;
 			S.clear();
 			for (size_t a = 0; a < w; ++a) if (inFace[a]) S.push_back(static_cast<int>(a));
 			const int m = static_cast<int>(S.size());
+			const size_t maxDependent = static_cast<size_t>(std::min(256, std::max(32, m / 4)));
+			const bool usedKeptFactor = factored;
 			dz.setZero();
 			bool ray = false; // dz is a null direction of a singular face, not a Newton step
-			if (factored) {
+			if (factored && factor.dependent().empty()) {
 				const std::vector<int>& members = factor.members();
 				Eigen::VectorXd rF(m);
 				for (int k = 0; k < m; ++k) rF(k) = -(gm(members[k]) + lw(members[k]) * sign[members[k]]);
 				const Eigen::VectorXd xF = factor.solve(rF);
 				for (int k = 0; k < m; ++k) dz(members[k]) = xF(k);
+			} else if (factored) {
+				const std::vector<int>& B = factor.members();
+				const std::vector<int>& D = factor.dependent();
+				const Eigen::Index r = static_cast<Eigen::Index>(B.size());
+				const Eigen::Index d = static_cast<Eigen::Index>(D.size());
+				Eigen::VectorXd rB(r), rD(d), xB, xD;
+				for (Eigen::Index k = 0; k < r; ++k) {
+					const int bk = B[static_cast<size_t>(k)];
+					rB(k) = -(gm(bk) + lw(bk) * sign[bk]);
+				}
+				for (Eigen::Index k = 0; k < d; ++k) {
+					const int dk = D[static_cast<size_t>(k)];
+					rD(k) = -(gm(dk) + lw(dk) * sign[dk]);
+				}
+				Eigen::MatrixXd nullBasis;
+				if (factor.solveWithDependent(H, rB, rD, xB, xD, nullBasis)) {
+					++convergenceReport.rankDeficientFaceRounds;
+					Eigen::VectorXd rAll(r + d);
+					rAll.head(r) = rB;
+					rAll.tail(d) = rD;
+					const Eigen::VectorXd rN = nullBasis * (nullBasis.transpose() * rAll);
+					ray = (r + d) > 0 && rN.norm() > std::max(1e-8 * rAll.norm(), kktTol);
+					for (Eigen::Index k = 0; k < r; ++k) dz(B[static_cast<size_t>(k)]) = ray ? rN(k) : xB(k);
+					for (Eigen::Index k = 0; k < d; ++k) dz(D[static_cast<size_t>(k)]) = ray ? rN(r + k) : xD(k);
+				} else {
+					factor.clear();
+					factored = false;
+					skipSeat = true;
+					--convergenceReport.faceRounds;
+					--iteration;
+					continue;
+				}
 			} else {
+				factor.clear(); // release L before building HS so peak memory stays within 24 w^2
 				Eigen::MatrixXd HS(m, m);
 				Eigen::VectorXd rS(m);
 				for (int a = 0; a < m; ++a) {
 					rS(a) = -(gm(S[a]) + lw(S[a]) * sign[S[a]]);
 					for (int b = 0; b < m; ++b) HS(a, b) = H(S[a], S[b]);
 				}
-				const newton::SymmetricSolve solve(HS, rS);
+				newton::SymmetricSolve solve(HS, rS);
+				HS.resize(0, 0); // free HS before seating factor.L
 				if (solve.method == newton::SolveMethod::RANK_DEFICIENT) ++convergenceReport.rankDeficientFaceRounds;
 				if (solve.method == newton::SolveMethod::EIGEN) ++convergenceReport.eigenFaceRounds;
-				if (solve.method == newton::SolveMethod::CHOLESKY) {
+				if (!skipSeat && solve.method == newton::SolveMethod::CHOLESKY) {
 					factor.seat(solve.cholesky, S); // the face is conditioned: later rounds update its factor
 					factored = true;
+				} else if (!skipSeat && solve.method == newton::SolveMethod::RANK_DEFICIENT &&
+						solve.semidefiniteWellScaled && solve.pivotRank > 0 &&
+						static_cast<size_t>(solve.dropped) <= maxDependent) {
+					std::vector<int> B(static_cast<size_t>(solve.pivotRank));
+					std::vector<int> D(static_cast<size_t>(m - solve.pivotRank));
+					for (Eigen::Index k = 0; k < solve.pivotRank; ++k) {
+						B[static_cast<size_t>(k)] = S[static_cast<size_t>(solve.pivotOrder(k))];
+					}
+					for (Eigen::Index k = solve.pivotRank; k < m; ++k) {
+						D[static_cast<size_t>(k - solve.pivotRank)] = S[static_cast<size_t>(solve.pivotOrder(k))];
+					}
+					factored = factor.seatRankDeficient(std::move(solve.semidefiniteFactor), B, D);
+				}
+				skipSeat = false;
+				if (solve.method == newton::SolveMethod::RANK_DEFICIENT && (!factored || fallbackRounds > 1)) {
+					++unseatedRankDeficientRounds;
 				}
 				Eigen::VectorXd rN = Eigen::VectorXd::Zero(m);
 				if (solve.dropped > 0) {
@@ -1198,11 +1263,27 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 						inFace[c] = 0;
 					}
 				}
-				// the factor holds the face: its columns that left go, from the last down (earlier ones keep their index)
+				// the factor holds the face: remove leaving dependent columns, then basis columns (from the last down),
+				// and promote any remaining dependent column freed by a basis removal
+				if (factored && !factor.dependent().empty()) {
+					const std::vector<int> depCopy = factor.dependent();
+					for (int c : depCopy) {
+						if (!inFace[c]) factor.removeDependent(c);
+					}
+				}
+				bool removedBasis = false;
 				for (size_t k = factor.members().size(); factored && k-- > 0;) {
-					if (!inFace[factor.members()[k]]) factored = factor.remove(k);
+					if (!inFace[factor.members()[k]]) {
+						factored = factor.remove(static_cast<Eigen::Index>(k));
+						removedBasis = true;
+					}
+				}
+				if (factored && removedBasis && !factor.dependent().empty()) {
+					factored = factor.promoteDependent(H);
 				}
 				gm = gw + H * (zf - bw);
+				lastResidual = std::numeric_limits<double>::infinity();
+				stallRetried = false;
 				continue;
 			}
 			for (int a = 0; a < m; ++a) zf(S[a]) += dz(S[a]);
@@ -1224,13 +1305,24 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 				for (int a : violators) {
 					inFace[a] = 1;
 					sign[a] = gm(a) > 0.0 ? -1 : 1;
-					if (factored && !factor.add(H, a)) {
-						factored = false; // the rest of this face solve by SymmetricSolve
+					if (factored && !factor.addRankRevealing(H, a, maxDependent)) {
+						factored = false; // re-factor cleanly with SymmetricSolve on the next round
 					}
 				}
+				lastResidual = std::numeric_limits<double>::infinity();
+				stallRetried = false;
 				continue;
 			}
-			if (residual >= 0.5 * lastResidual) break; // refinement stalled
+			if (residual >= 0.5 * lastResidual) {
+				if (usedKeptFactor && !stallRetried) {
+					factor.clear();
+					factored = false;
+					skipSeat = true;
+					stallRetried = true;
+					continue; // retry refinement once with complete-pivoting SymmetricSolve before giving up
+				}
+				break; // refinement stalled
+			}
 			lastResidual = residual;
 		}
 		if (!exact && model(zf) < model(z)) {
@@ -1238,7 +1330,7 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 		}
 	}
 
-	context.lastRankDeficientFaceRounds = convergenceReport.rankDeficientFaceRounds - rankDeficientBefore;
+	context.lastRankDeficientFaceRounds = unseatedRankDeficientRounds;
 	const double decrease = -model(z);
 	convergenceReport.lambda2Half = decrease;
 	bool stop = false;
@@ -1252,8 +1344,9 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 	}
 
 	// composite Armijo on the penalized objective over W, inside the eta trust region. Unpenalized coordinates move
-	// at most hDelta_j, as in a damped Newton step: where the rows saturate (logistic p of 0 or 1) the curvature
-	// vanishes and the model's ray along them is unbounded, which the eta region alone cannot see
+	// at most max(hDelta_j, initialBound): where rows saturate (logistic p of 0 or 1) curvature vanishes and the
+	// model's ray along them is unbounded, which the eta region alone cannot see, while flooring at initialBound
+	// keeps CCD's shrunken warm-up step bounds from damping healthy finite Newton moves (e.g. intercept shifts)
 	Eigen::VectorXd d = z - bw;
 	if (d.cwiseAbs().maxCoeff() == 0.0) {
 		return stop ? stopHere(NewtonOutcome::FAILED) : NewtonOutcome::FAILED;
@@ -1261,8 +1354,9 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 	double scale = 1.0;
 	for (size_t a = 0; a < w; ++a) {
 		const int j = Wcol[a];
-		if (lw(a) == 0.0 && context.precision[W[a]] == 0.0 && std::abs(d(a)) > hDelta[j]) {
-			scale = std::min(scale, hDelta[j] / std::abs(d(a)));
+		const double bound = std::max(hDelta[j], initialBound);
+		if (lw(a) == 0.0 && context.precision[W[a]] == 0.0 && std::abs(d(a)) > bound) {
+			scale = std::min(scale, bound / std::abs(d(a)));
 		}
 	}
 	if (scale < 1.0) {
@@ -1326,14 +1420,16 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::newtonIteration(
 		return NewtonOutcome::FAILED;
 	}
 
-	// None coordinates get |delta_j| <= hDelta_j when the solve dropped or damped directions: the eta trust region
-	// cannot see directions in the null space of X (2.6)
+	// None coordinates get |delta_j| <= max(hDelta_j, initialBound) when the solve dropped or damped directions:
+	// the eta trust region cannot see directions in the null space of X (2.6), while flooring at initialBound
+	// avoids damping healthy finite Newton moves after CCD warm-up shrinks hDelta_j
 	if (damped) {
 		double scale = 1.0;
 		for (size_t i = 0; i < n; ++i) {
 			const int j = context.F[i];
-			if (context.precision[i] == 0.0 && std::abs(d(i)) > hDelta[j]) {
-				scale = std::min(scale, hDelta[j] / std::abs(d(i)));
+			const double bound = std::max(hDelta[j], initialBound);
+			if (context.precision[i] == 0.0 && std::abs(d(i)) > bound) {
+				scale = std::min(scale, bound / std::abs(d(i)));
 			}
 		}
 		d *= scale;
@@ -1428,6 +1524,9 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 
 	NewtonContext context;
 	context.stopType = convergenceType;
+	// other fits here ("newton", "auto" of other models; "kkt" with "newton") sweep every coordinate every cycle: the
+	// concurrent cycles of threaded fits do, and so the serial ones must
+	if (!kktGuided) activeSetEvery = 0;
 	context.tolerance = tau;
 	for (int j = 0; j < J; ++j) {
 		double precision = 0.0;
@@ -1588,55 +1687,140 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	auto proxCost = [&]() {
 		const std::vector<int> W = workingSet();
 		if (W.empty()) return 0.0;
-		if (!proxFitsDense(W)) return std::numeric_limits<double>::infinity(); // prox-Newton is dense over W: CCD
+		if (!proxFitsDense(W, !kktGuided)) return std::numeric_limits<double>::infinity(); // prox-Newton is dense over W: CCD
 		return modelSpecifics.newtonCostRatio(W) * workCount(W) / std::max(workCount(context.F), 1.0);
 	};
-	double costRatio = context.anyLaplace ? proxCost() : modelSpecifics.newtonCostRatio(context.F);
-	convergenceReport.costRatio = costRatio;
+	// The cost of a Newton iteration, in full coordinate-descent sweeps, and the solver (each estimate reads every entry
+	// of F). Kkt-guided fits estimate it only when a decision needs it: most stop on coordinate descent before
+	double costRatio = NAN, cgRatio = NAN, newtonCost = NAN;
+	bool newtonPrepared = false;
+	auto prepareNewton = [&]() {
+		if (newtonPrepared) return;
+		newtonPrepared = true;
+		costRatio = context.anyLaplace ? proxCost() : modelSpecifics.newtonCostRatio(context.F);
+		convergenceReport.costRatio = costRatio;
 
-	// Memory gate (2.5): H, its factor and workspace of this fit (its threads share them), plus the row-wise copy of X_F. Above
-	// the budget dense Newton is off (Newton-CG takes these fits in a later version): "auto" stays on CCD and
-	// "newton" stops at setup
-	const double entries = entryCount(context.F);
-	const double width = static_cast<double>(context.F.size());
-	const double bytes = 24.0 * width * width + 12.0 * entries;
-	context.entries = entries;
-	context.rowwiseEntries = 0.0; // the memory the engine itself keeps: its own rows (subjects for plr)
-	for (int j : context.F) {
-		const FormatType format = hXI.getColumnType(j);
-		context.rowwiseEntries += (format == DENSE || format == INTERCEPT) ? static_cast<double>(K) :
-			static_cast<double>(hXI.getNumberOfEntries(j));
-	}
-	const double budget = newtonMemoryBudget;
+		// Memory gate (2.5): H, its factor and workspace of this fit (its threads share them), plus the row-wise copy of X_F. Above
+		// the budget dense Newton is off (Newton-CG takes these fits in a later version): "auto" stays on CCD and
+		// "newton" stops at setup
+		const double entries = entryCount(context.F);
+		const double width = static_cast<double>(context.F.size());
+		const double bytes = 24.0 * width * width + 12.0 * entries;
+		context.entries = entries;
+		context.rowwiseEntries = 0.0; // the memory the engine itself keeps: its own rows (subjects for plr)
+		for (int j : context.F) {
+			const FormatType format = hXI.getColumnType(j);
+			context.rowwiseEntries += (format == DENSE || format == INTERCEPT) ? static_cast<double>(K) :
+				static_cast<double>(hXI.getNumberOfEntries(j));
+		}
+		const double budget = newtonMemoryBudget;
 
-	// Dense or Newton-CG (2.5): CG when the dense factorization would exceed the memory budget, or when its
-	// operation count is lower; CYCLOPS_NEWTON_SOLVER = "dense" or "cg" forces one (tests, gates)
-	// Woodbury preconditioning when what it keeps fits beside the row-wise copy of X_F
-	context.woodburyAllowed = woodburyBytes(width) + 12.0 * entries <= budget;
-	if (const char* woodbury = std::getenv("CYCLOPS_NEWTON_WOODBURY")) {
-		context.woodburyAllowed = context.woodburyAllowed && std::atoi(woodbury) != 0;
-	}
-	// (prox-Newton for Laplace priors is dense over W: no CG estimate, which would copy all of X_F row-wise)
-	const double cgRatio = context.anyLaplace ? std::numeric_limits<double>::infinity() :
-		modelSpecifics.newtonCgCostRatio(context.F, context.woodburyAllowed);
-	context.conjugateGradient = !context.anyLaplace && (bytes > budget || cgRatio < costRatio);
-	if (const char* forced = std::getenv("CYCLOPS_NEWTON_SOLVER")) {
-		const std::string solver(forced);
-		if (solver == "dense" && bytes <= budget) context.conjugateGradient = false;
-		if (solver == "cg") context.conjugateGradient = true;
-	}
-	if (const char* jacobi = std::getenv("CYCLOPS_NEWTON_JACOBI")) {
-		context.jacobi = std::atoi(jacobi) != 0;
-	}
-	convergenceReport.solver = context.conjugateGradient ? "cg" : "dense";
-	double newtonCost = context.conjugateGradient ? cgRatio : costRatio;
-	convergenceReport.costRatio = newtonCost;
+		// Dense or Newton-CG (2.5): CG when the dense factorization would exceed the memory budget, or when its
+		// operation count is lower; CYCLOPS_NEWTON_SOLVER = "dense" or "cg" forces one (tests, gates)
+		// Woodbury preconditioning when what it keeps fits beside the row-wise copy of X_F
+		context.woodburyAllowed = woodburyBytes(width) + 12.0 * entries <= budget;
+		if (const char* woodbury = std::getenv("CYCLOPS_NEWTON_WOODBURY")) {
+			context.woodburyAllowed = context.woodburyAllowed && std::atoi(woodbury) != 0;
+		}
+		// (prox-Newton for Laplace priors is dense over W: no CG estimate, which would copy all of X_F row-wise)
+		cgRatio = context.anyLaplace ? std::numeric_limits<double>::infinity() :
+			modelSpecifics.newtonCgCostRatio(context.F, context.woodburyAllowed);
+		context.conjugateGradient = !context.anyLaplace && (bytes > budget || cgRatio < costRatio);
+		if (const char* forced = std::getenv("CYCLOPS_NEWTON_SOLVER")) {
+			const std::string solver(forced);
+			if (solver == "dense" && bytes <= budget) context.conjugateGradient = false;
+			if (solver == "cg") context.conjugateGradient = true;
+		}
+		if (const char* jacobi = std::getenv("CYCLOPS_NEWTON_JACOBI")) {
+			context.jacobi = std::atoi(jacobi) != 0;
+		}
+		convergenceReport.solver = context.conjugateGradient ? "cg" : "dense";
+		newtonCost = context.conjugateGradient ? cgRatio : costRatio;
+		convergenceReport.costRatio = newtonCost;
+	};
+	if (!kktGuided) prepareNewton();
 
 	const int warmStart = context.anyLaplace ? 10 : 3; // 2.4 step 2: 10 when Laplace coordinates screen
 	const int stopFrom = 3; // stop tests start after 3 cycles even when Newton waits for the longer warm start
 	bool newtonPhase = false;
 	int phaseIterations = 0;
-	int cycles = 0;
+	// With active-set cycling (activeSetEvery), cycles between full sweeps visit only the coordinates that moved: the
+	// statistics and every decision below count full sweeps, each with the decrease and the work of the cycles since the
+	// last one (an epoch). Without it, every cycle is a full sweep and an epoch
+	int cycles = 0; // full sweeps
+	int allCycles = 0;
+	double kktTolerance = kktGuidedTolerance;
+	bool afterNewton = false;
+	double epochDecrease = 0.0;
+	double epochWork = 0.0;
+	bool epochLimited = false;
+	double epochCycles = 1.0; // the work of the last epoch, in full sweeps (newtonCost's unit)
+	double spentCycles = 0.0; // coordinate-descent work since the start or the last Newton phase, in full sweeps
+	double totalCycles = 0.0; // all coordinate-descent work, in full sweeps
+	double cyclesAtKktStop = 0.0; // totalCycles at the last kkt stop
+	int kktStops = 0;
+	double lastBound = NAN; // the bound at the last kkt stop
+	double lastStopKkt = NAN; // the kkt criterion at the last kkt stop
+	// kkt-guided under a "gap" that was given, without a one-pass certificate or Newton steps to certify: the curvature
+	// certificates of the step-decrease path below take over
+	bool legacyCertify = false;
+	double firstKkt = NAN; // the kkt criterion of the first full sweep (kkt-guided)
+	// kkt-guided: stop tests whose kkt criterion of the cycles had passed but whose residual at the end of the sweep did not
+	// (coordinate descent crawling along correlated directions; a fit that converges passes it at once)
+	int failedEndChecks = 0;
+	// one full sweep: a visit of every free coordinate of F reads its column
+	const double sweepWork = std::max(entryCount(context.F), 1.0);
+	// prox-Newton reads the gradient over all of F at every iteration, about 0.8 of a sweep (measured: a column dot
+	// against a coordinate visit); newtonCostRatio() counts only its work over the working set
+	const double proxGradientSweeps = 0.8;
+	// (kkt-guided prox-Newton: its cost follows the working set, re-estimated when that changed by a tenth since)
+	size_t costedWorkingSet = 0;
+	auto newtonIterationCycles = [&]() {
+		prepareNewton();
+		if (kktGuided && context.anyLaplace) {
+			const size_t w = workingSet().size();
+			if (costedWorkingSet == 0 || std::abs(static_cast<double>(w) - static_cast<double>(costedWorkingSet)) >
+					0.1 * static_cast<double>(costedWorkingSet)) {
+				newtonCost = proxCost();
+				convergenceReport.costRatio = newtonCost;
+				costedWorkingSet = std::max<size_t>(w, 1);
+			}
+		}
+		return newtonCost + (context.anyLaplace ? proxGradientSweeps : 0.0);
+	};
+	// a Newton iteration reads every entry of F at least twice (gradient, commit) beside its own work: half a sweep or more
+	const double newtonFloorCycles = 0.5;
+	// kkt-guided Laplace fits whose working set exceeds newtonMemoryBudget: a decision that would have started Newton
+	// steps under an unlimited budget records the refusal (R warns when the fit then took none); refusals that changed
+	// nothing are not recorded, since coordinate descent is the path these fits take anyway. The unlimited cost of an
+	// iteration is estimated as newtonIterationCycles() does, again when the working set changed by a tenth
+	double unbudgetedCost = NAN;
+	size_t unbudgetedWorkingSet = 0;
+	auto unbudgetedNewtonCycles = [&]() {
+		prepareNewton();
+		const std::vector<int> W = workingSet();
+		if (unbudgetedWorkingSet == 0 || std::abs(static_cast<double>(W.size()) - static_cast<double>(unbudgetedWorkingSet)) >
+				0.1 * static_cast<double>(unbudgetedWorkingSet)) {
+			unbudgetedCost = modelSpecifics.newtonCostRatio(W) * entryCount(W) / std::max(entryCount(context.F), 1.0);
+			unbudgetedWorkingSet = std::max<size_t>(W.size(), 1);
+		}
+		return unbudgetedCost + proxGradientSweeps;
+	};
+	// the bytes of prox-Newton over the working set when they exceed the budget and are more than any refusal recorded so
+	// far (0 otherwise: nothing to record)
+	auto unrecordedRefusal = [&]() {
+		if (!kktGuided || !context.anyLaplace || algorithmType != AlgorithmType::AUTO) return 0.0;
+		const double bytes = proxDenseBytes(workingSet());
+		return (bytes > newtonMemoryBudget && !(bytes <= convergenceReport.budgetBytes)) ? bytes : 0.0;
+	};
+	// kkt-guided: the coordinate-descent work still projected, in full sweeps: the decades of the kkt criterion still to
+	// go, at the work per decade so far
+	auto remainingCcdCycles = [&]() {
+		const double now = getKktCriterion();
+		if (!(now > kktTolerance) || !(firstKkt > 0.0)) return 0.0;
+		const double done = std::max(0.5, std::log10(firstKkt / now));
+		return std::log10(now / kktTolerance) * totalCycles / done;
+	};
 	int failures = 0;
 	int suppressUntil = 0;
 	int certifyAfter = 0;
@@ -1680,6 +1864,10 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		if (iteration >= maxIterations) {
 			double gap = NAN;
 			const bool dual = context.dualEligible && dualGap(context, &gap); // at the coefficients returned
+			if (kktGuided && context.allStrong) { // R at the coefficients returned (the kkt-guided sweeps do not keep it)
+				std::vector<double> gradient;
+				if (modelSpecifics.fullGradient(context.F, gradient)) R = strongConvexityBound(context, gradient);
+			}
 			finish(MAX_ITERATIONS, "none", context.allNormal ? R : (dual ? gap :
 				(std::isfinite(convergenceReport.lambda2Half) ? convergenceReport.lambda2Half : gHat)));
 			break;
@@ -1689,6 +1877,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 			++iteration;
 			++phaseIterations;
 			++convergenceReport.newtonIterations;
+			afterNewton = true;
 			const NewtonOutcome outcome = context.anyLaplace ? proxNewtonIteration(context) : newtonIteration(context);
 			if (outcome == NewtonOutcome::CERTIFIED) {
 				if (context.dualCertified) {
@@ -1723,19 +1912,57 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 			continue;
 		}
 
+		if (afterNewton) { // coefficients moved off the coordinate path: the active set restarts from a full sweep
+			afterNewton = false;
+			if (kktGuided) { // and coordinate descent's own state with it: intercept tracking, step history, rates
+				const long extraSteps = interceptState.extraSteps;
+				interceptState = AdaptiveInterceptState();
+				interceptState.extraSteps = extraSteps;
+				lastStep.assign(J, 0.0);
+				flipCount.assign(J, 0);
+				decreases.clear();
+			}
+			nextCycleFull = true;
+			cyclesSinceFull = 0;
+			epochDecrease = 0.0;
+			epochWork = 0.0;
+			epochLimited = false;
+		}
 		shadowStepDecrease = 0.0;
 		cycle(); // advances iteration
+		++allCycles;
+		convergenceReport.cycles = allCycles;
+		epochDecrease += shadowStepDecrease;
+		epochWork += cycleWork;
+		epochLimited = epochLimited || boundLimitedStep;
+		if (activeSetEvery != 0) {
+			cyclesSinceFull = lastCycleFull ? 0 : cyclesSinceFull + 1;
+			// a full sweep at the schedule, and as soon as a partial cycle's decrease falls to tau_eff: the stop tests
+			// below need one
+			nextCycleFull = iteration < activeSetStart || cyclesSinceFull + 1 >= activeSetEvery ||
+				(kktGuided ? getKktCriterion() < kktTolerance : (!lastCycleFull && shadowStepDecrease <= context.tauEff));
+			if (!lastCycleFull) {
+				continue;
+			}
+		}
 		++cycles;
+		epochCycles = epochWork / sweepWork;
+		spentCycles += epochCycles;
+		totalCycles += epochCycles;
+		if (kktGuided && !std::isfinite(firstKkt)) firstKkt = getKktCriterion();
+		const double decreaseOfEpoch = epochDecrease;
 		// steps cut short by their bounds (far from the optimum, or rows saturating): the gap estimate means nothing yet,
 		// so no certification attempt, as coordinate descent's own rule declines convergence. (Newton steps may still
 		// start: with thousands of columns some step is bound-limited in most early cycles)
-		const bool stepsLimited = boundLimitedStep;
-		if (context.anyLaplace && (cycles == stopFrom || cycles == warmStart || cycles % 16 == 0)) {
+		const bool stepsLimited = epochLimited;
+		epochDecrease = 0.0;
+		epochWork = 0.0;
+		epochLimited = false;
+		if (newtonPrepared && context.anyLaplace && (cycles == stopFrom || cycles == warmStart || cycles % 16 == 0)) {
 			newtonCost = proxCost();
 			convergenceReport.costRatio = newtonCost;
 		}
-		convergenceReport.cycles = cycles;
-		decreases.push_back(shadowStepDecrease);
+		decreases.push_back(decreaseOfEpoch);
 
 		// Trigger statistics (2.4 step 4): the rate of the last min(t, 20) step decreases
 		double rho = NAN;
@@ -1758,13 +1985,127 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		const double nHat = (gHat <= context.tauEff) ? 0.0 :
 			((rho < 1.0) ? std::log(gHat / context.tauEff) / -std::log(rho) : std::numeric_limits<double>::infinity());
 
+		// Kkt-guided (logistic, "auto" or "ccd"): coordinate descent's own kkt stop, then one certificate pass: the duality
+		// gap (L1), or R (every free coordinate with a normal part: elastic net, normal); a gap above tau_eff tightens the
+		// kkt tolerance. Without either certificate the kkt stop ends the fit, uncertified, as under "kkt"
+		if (kktGuided && !legacyCertify) {
+			double unused = 0.0;
+			const int consecutiveBefore = kktConsecutive;
+			const bool statBelow = getKktCriterion() < kktTolerance;
+			const bool kktDone = performCheckConvergence(KKT, kktTolerance, std::numeric_limits<int>::max(), iteration, &unused);
+			if (!kktDone && statBelow && consecutiveBefore + 1 >= kktConsecutiveNeeded && kktConsecutive == 0) {
+				++failedEndChecks;
+			}
+			if (kktDone) {
+				if (lastReturnFlag != SUCCESS) { // ill-conditioned: as under "kkt"
+					finish(lastReturnFlag, "none", NAN);
+					break;
+				}
+				++kktStops;
+				// the work of the last decade of the kkt tolerance (the first stop: four decades from the start)
+				const double decadeCycles = (kktStops == 1) ? 0.25 * totalCycles : totalCycles - cyclesAtKktStop;
+				cyclesAtKktStop = totalCycles;
+				// "gap" from the defaults of "auto": certifying past the kkt stop may cost a tenth of the fit's work, or about
+				// a millisecond's (1e6 entries read) whatever the fit cost; beyond that the kkt stop ends the fit, as under "kkt"
+				auto affordable = [&](double extraCycles) {
+					return !gapFromDefaults || (certificationBudget > 0.0 &&
+						extraCycles * sweepWork <= std::max(certificationBudget * totalCycles * sweepWork, 1e6));
+				};
+				const bool onePass = context.dualEligible || context.allStrong;
+				// (an uncertified stop reports the estimate in hand: NaN rather than an infinite rate projection)
+				const double estimate = std::isfinite(gHat) ? gHat : NAN;
+				if (onePass && !affordable(proxGradientSweeps)) {
+					finish(SUCCESS, "none", estimate);
+					break;
+				}
+				double bound = NAN; // the certified bound in hand
+				if (context.dualEligible) {
+					const int verdict = dualStop(context);
+					// (-1 with a NaN gap: no dual point could be formed, e.g. outcomes of one class; not a stop)
+					if (verdict > 0 || (verdict < 0 && std::isfinite(convergenceReport.dualGap))) {
+						finish(SUCCESS, (verdict > 0) ? "dual" : "none", convergenceReport.dualGap);
+						break;
+					}
+					bound = convergenceReport.dualGap;
+				} else if (context.allStrong) {
+					std::vector<double> gradient;
+					if (modelSpecifics.fullGradient(context.F, gradient)) {
+						R = strongConvexityBound(context, gradient);
+						convergenceReport.R = R;
+						if (R <= context.tauEff) {
+							finish(SUCCESS, "R", R);
+							break;
+						}
+						bound = R;
+					}
+				}
+				// Past the bound: the duality gap (and R) of an epsilon-kkt point fall about in step with epsilon, so
+				// coordinate descent needs about as many more decades of the kkt tolerance as the bound is above tau_eff;
+				// Newton steps (prox-Newton over the working set) converge quadratically, about two to a near-exact point
+				// and their own certificate. Without a one-pass certificate only Newton steps certify. The cheaper one runs
+				// a bound that no longer halves while the kkt criterion fell tenfold is at the rounding floor (as dualStop()'s):
+				// stop there
+				const double kktNow = getKktCriterion();
+				// (the kkt tolerance tightens from the criterion, so it falls tenfold between stops, except at its floor)
+				if (std::isfinite(bound) && std::isfinite(lastBound) && bound > 0.5 * lastBound &&
+						(kktNow <= 0.1 * lastStopKkt || kktTolerance <= 1e-12)) {
+					finish(SUCCESS, "none", bound);
+					break;
+				}
+				lastBound = bound;
+				lastStopKkt = kktNow;
+				// (R falls with the square of the kkt criterion, the duality gap about in step with it)
+				const double decades = (std::isfinite(bound) && bound > context.tauEff) ?
+					std::max(1.0, std::ceil(std::log10(bound / context.tauEff) / (context.dualEligible ? 1.0 : 2.0))) : 1.0;
+				const double ccdCycles = std::isfinite(bound) ? decades * decadeCycles : std::numeric_limits<double>::infinity();
+				const bool canNewton = algorithmType == AlgorithmType::AUTO && cycles >= suppressUntil && !saturated() &&
+					(!context.anyLaplace || proxFitsDense(workingSet(), false));
+				const double newtonCycles = (canNewton && affordable(2.0 * newtonFloorCycles)) ? 2.0 * newtonIterationCycles() :
+					std::numeric_limits<double>::infinity();
+				if (algorithmType == AlgorithmType::AUTO && cycles >= suppressUntil && !saturated() && !canNewton &&
+						affordable(2.0 * newtonFloorCycles)) {
+					// (the budget kept prox-Newton off: recorded when Newton steps would have run here)
+					const double refused = unrecordedRefusal();
+					if (refused > 0.0) {
+						const double wouldBe = 2.0 * unbudgetedNewtonCycles();
+						if (wouldBe <= ccdCycles && affordable(wouldBe)) recordBudgetRefusal(refused);
+					}
+				}
+				if (!std::isfinite(std::min(ccdCycles, newtonCycles)) && !gapFromDefaults) {
+					legacyCertify = true; // a given "gap" is certified, by the curvature certificates below
+					prepareNewton();
+					certifyAfter = cycles;
+				} else if (!std::isfinite(std::min(ccdCycles, newtonCycles)) || !affordable(std::min(ccdCycles, newtonCycles))) {
+					finish(SUCCESS, "none", std::isfinite(bound) ? bound : estimate); // the kkt stop, with the bound in hand
+					break;
+				}
+				if (legacyCertify) {
+					// (on to the step-decrease path's certificates)
+				} else if (newtonCycles <= ccdCycles) {
+					newtonPhase = true;
+					phaseIterations = 0;
+					spentCycles = 0.0;
+					failedEndChecks = 0;
+					kktConsecutive = 0;
+					context.rejections = 0;
+					if (convergenceReport.newtonStart < 0) convergenceReport.newtonStart = cycles;
+					continue;
+				} else {
+					// tightened from where the criterion is, so that the next stop needs more accuracy
+					kktTolerance = std::max(std::min(kktTolerance, kktNow) * std::pow(10.0, -std::min(decades, 6.0)), 1e-12);
+					kktConsecutive = 0;
+					interceptFloor = std::min(interceptFloor, kktTolerance); // extra intercept steps keep up with it
+				}
+			}
+		}
+
 		// Certificate first (2.4 step 3): R when every free coordinate has a positive precision (normal, or elastic net
 		// with alpha < 1, where it is an extra certified stop beside the prox-Newton estimate). Its gradient pass is skipped while
 		// the step-decrease estimate is still far above tau_eff (R >= gap, so no stop is missed; the
 		// estimate reads at most a few times low, E16); every 16th cycle computes it regardless, since the estimate
 		// reads far too high where the rate nears 1
 		const bool farAway = std::isfinite(gHat) && gHat > 1e3 * context.tauEff && cycles > 1 && cycles % 16 != 0;
-		if (context.allStrong && !farAway) {
+		if (context.allStrong && !farAway && !kktGuided) {
 			std::vector<double> gradient;
 			if (modelSpecifics.fullGradient(context.F, gradient)) {
 				R = strongConvexityBound(context, gradient);
@@ -1784,12 +2125,35 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		if (algorithmType == AlgorithmType::NEWTON && cycles >= warmStart && cycles >= suppressUntil && !saturated()) {
 			newtonPhase = true;
 		} else if (algorithmType == AlgorithmType::AUTO && (cycles >= warmStart || (cycles >= stopFrom && newtonCost < 1.0)) &&
-				cycles >= suppressUntil && nHat > 4.0 * newtonCost && !saturated()) {
-			// (Laplace fits screen for 10 cycles unless prox-Newton over the working set costs under one cycle)
+				cycles >= suppressUntil && (kktGuided ?
+					spentCycles >= 4.0 * newtonFloorCycles && spentCycles >= 4.0 * newtonIterationCycles() &&
+						((!stepsLimited && remainingCcdCycles() > 8.0 * newtonIterationCycles()) || failedEndChecks >= 2) :
+					nHat > 4.0 * newtonCost) && !saturated()) {
+			// Kkt-guided: rent, then buy. Newton starts only once coordinate descent has spent what four Newton iterations
+			// cost (a projection early in a fit is far too pessimistic where active-set cycles are cheap), and is still
+			// projected to need twice that (not while steps are cut short by their bounds: far from the optimum, e.g. rows
+			// saturated, where Newton models mean little), or stalls (two stop tests failed at the end of the sweep after the criterion of
+			// the cycles had passed). Other models: when the step-decrease projection of the remaining cycles exceeds four
+			// iterations. (Laplace fits screen for 10 cycles unless prox-Newton over the working set costs under one cycle)
 			newtonPhase = true;
+		}
+		if (!newtonPhase && kktGuided && algorithmType == AlgorithmType::AUTO && cycles >= warmStart && cycles >= suppressUntil &&
+				spentCycles >= 4.0 * newtonFloorCycles && !saturated()) {
+			// (the budget kept prox-Newton off: recorded when the rent-then-buy test below would have bought Newton steps)
+			const double refused = unrecordedRefusal();
+			if (refused > 0.0) {
+				const double wouldBe = unbudgetedNewtonCycles();
+				if (spentCycles >= 4.0 * wouldBe &&
+						((!stepsLimited && remainingCcdCycles() > 8.0 * wouldBe) || failedEndChecks >= 2)) {
+					recordBudgetRefusal(refused);
+				}
+			}
 		}
 		if (newtonPhase) {
 			phaseIterations = 0;
+			spentCycles = 0.0;
+			failedEndChecks = 0;
+			kktConsecutive = 0;
 			context.rejections = 0;
 			if (convergenceReport.newtonStart < 0) {
 				convergenceReport.newtonStart = cycles;
@@ -1799,11 +2163,11 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 
 		// A curvature certificate on the CCD path: once the estimate is within 100 tau_eff and finishing on CCD
 		// costs more than one H (or it is already below tau_eff), with 2^k cycles between failed attempts
-		if (convergenceType == GAP && context.conjugateGradient && !context.allNormal && cycles >= stopFrom &&
+		if ((!kktGuided || legacyCertify) && convergenceType == GAP && context.conjugateGradient && !context.allNormal && cycles >= stopFrom &&
 				gHat <= context.tauEff && !stepsLimited) { // no curvature certificate within the memory budget
 			if (stopOnEstimate()) break;
 		}
-		if (convergenceType == GAP && !context.conjugateGradient && cycles >= stopFrom && cycles >= certifyAfter &&
+		if ((!kktGuided || legacyCertify) && convergenceType == GAP && !context.conjugateGradient && cycles >= stopFrom && cycles >= certifyAfter &&
 				!stepsLimited) {
 			const double estimate = context.allNormal ? R : gHat;
 			const double remaining = context.allNormal ?
@@ -1818,6 +2182,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				} else if (context.anyLaplace) { // one prox-Newton iteration: its L1 decrease stops the fit, or its step helps
 					++iteration;
 					++convergenceReport.newtonIterations;
+					afterNewton = true;
 					const NewtonOutcome outcome = proxNewtonIteration(context);
 					if (outcome == NewtonOutcome::CERTIFIED) {
 						finish(SUCCESS, context.dualCertified ? "dual" : "R",
