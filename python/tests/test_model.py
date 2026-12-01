@@ -772,3 +772,144 @@ def test_singular_laplace_logistic_across_panel_boundary():
     obj_newt = -(newt.log_likelihood + newt.log_prior)
     obj_ccd = -(ccd.log_likelihood + ccd.log_prior)
     assert obj_newt - obj_ccd <= 1e-6 + 1e-9 * abs(obj_ccd)
+
+
+# ---------------------------------------------------------------------------
+# Lower bounds (createPrior(lowerBound=))
+# ---------------------------------------------------------------------------
+
+
+def _bounded_logistic(seed=2, n=500, p=12):
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(n, p))
+    beta = np.array([1.0, -1.0, 0.8, -0.5, 0.5, -1.5] + [0.0] * (p - 6))
+    y = (rng.uniform(size=n) < 1.0 / (1.0 + np.exp(-(0.2 + X @ beta)))).astype(float)
+    data = CyclopsData.from_arrays(X, y, "lr", add_intercept=True)
+    return X, y, data
+
+
+def _bounded_fit(data, variance, lower_bound, **control):
+    model = CyclopsModel(data)
+    model.set_prior(Prior("laplace", variance, lower_bound=lower_bound))
+    control.setdefault("convergence", "gap")
+    return model.fit(Control(tolerance=1e-10, **control))
+
+
+def test_lower_bound_zero_keeps_coefficients_non_negative():
+    X, y, data = _bounded_logistic()
+    n = X.shape[0]
+    variance = 2.0 / (n * 0.005) ** 2
+    free = _bounded_fit(data, variance, None)
+    assert (free.coefficients[1:] < 0).sum() >= 3
+
+    result = _bounded_fit(data, variance, 0.0)
+    assert result.return_flag == "SUCCESS"
+    beta = result.coefficients
+    assert np.all(beta[1:] >= 0.0)
+    assert np.all(beta[1:][free.coefficients[1:] < 0] == 0.0)
+    # one-sided optimality: at 0 the gradient of -log likelihood is at least -lambda
+    lam = np.sqrt(2.0 / variance)
+    eta = beta[0] + X @ beta[1:]
+    g = X.T @ (1.0 / (1.0 + np.exp(-eta)) - y)
+    at_zero = beta[1:] == 0.0
+    assert np.all(g[at_zero] >= -lam * (1 + 1e-6))
+    assert np.allclose(g[~at_zero], -lam, rtol=1e-5)
+
+    # one value bounds all but the intercept: the same as the per-coefficient form
+    per_coefficient = _bounded_fit(data, variance, [-np.inf] + [0.0] * X.shape[1])
+    np.testing.assert_allclose(per_coefficient.coefficients, beta, atol=1e-9)
+    # the same answer by plain coordinate descent
+    ccd = _bounded_fit(data, variance, 0.0, algorithm="ccd", convergence="kkt")
+    np.testing.assert_allclose(ccd.coefficients, beta, atol=1e-7)
+
+
+def test_lower_bounds_are_validated():
+    _, _, data = _bounded_logistic()
+    for bad in (0.5, False, [False], "0", -1 + 1j, [], [[0.0]], float("nan")):
+        with pytest.raises(ValueError, match="0 or negative"):
+            CyclopsModel(data).set_prior(Prior("laplace", 1.0, lower_bound=bad))
+    with pytest.raises(CyclopsError, match="one per estimated coefficient"):
+        CyclopsModel(data).set_prior(Prior("laplace", 1.0, lower_bound=[0.0, 0.0]))
+    with pytest.raises(CyclopsError, match="Newton steps are not available"):
+        _bounded_fit(data, 1.0, 0.0, algorithm="newton")
+    with pytest.raises(CyclopsError, match="kkt swindle"):
+        _bounded_fit(data, 1.0, 0.0, use_kkt_swindle=True)
+    with pytest.raises(CyclopsError, match="needs coordinate descent"):
+        _bounded_fit(data, 1.0, 0.0, algorithm="mm", convergence="gap")
+    with pytest.raises(CyclopsError, match="normal, Laplace, elastic net or no prior"):
+        CyclopsModel(
+            data, prior=Prior("barupdate", 1.0, lower_bound=0.0)
+        ).fit(Control(convergence="gradient"))
+
+
+def test_lower_bounds_atomic_set_prior_reuse_offset_and_profile():
+    X, _, data = _bounded_logistic(seed=9, n=400, p=6)
+    variance = 2.0 / (X.shape[0] * 0.005) ** 2
+    prior_bounded = Prior("laplace", variance, lower_bound=0.0)
+    model = CyclopsModel(data, prior=prior_bounded)
+    res_bounded = model.fit(Control(convergence="gap", tolerance=1e-10))
+    assert np.all(res_bounded.coefficients[1:] >= 0.0)
+
+    # Rejected set_prior must not mutate model.prior or underlying ccd state
+    with pytest.raises(CyclopsError, match="one per estimated coefficient"):
+        model.set_prior(Prior("normal", 0.5, lower_bound=[0.0, 0.0]))
+    assert model.prior == prior_bounded
+    res_still_bounded = model.fit(Control(convergence="gap", tolerance=1e-10))
+    np.testing.assert_allclose(
+        res_still_bounded.coefficients, res_bounded.coefficients, atol=1e-9
+    )
+
+    # Clearing bounds with lower_bound=None or -inf restores unconstrained fits
+    model.set_prior(Prior("laplace", variance, lower_bound=None))
+    res_free = model.fit(Control(convergence="gap", tolerance=1e-10))
+    assert (res_free.coefficients[1:] < 0.0).any()
+    model.set_prior(Prior("laplace", variance, lower_bound=-np.inf))
+    res_neg_inf = model.fit(Control(convergence="gap", tolerance=1e-10))
+    np.testing.assert_allclose(
+        res_neg_inf.coefficients, res_free.coefficients, atol=1e-9
+    )
+
+    # Offset Poisson model with all negative covariate effects (default control)
+    rng = np.random.default_rng(17)
+    n = 300
+    Xp = rng.normal(size=(n, 3))
+    exposure = rng.uniform(0.5, 2.0, size=n)
+    yp = rng.poisson(exposure * np.exp(0.1 - Xp @ np.array([0.8, 0.6, 0.5]))).astype(
+        float
+    )
+    pr_data = CyclopsData.from_arrays(
+        Xp, yp, "pr", add_intercept=True, offset=exposure
+    )
+    pr_res = CyclopsModel(
+        pr_data, prior=Prior("none", lower_bound=0.0)
+    ).fit()
+    assert pr_res.return_flag == "SUCCESS"
+    assert np.all(pr_res.coefficients[1:] == 0.0)
+    assert pr_res.coefficients[0] == pytest.approx(
+        np.log(yp.sum() / exposure.sum()), abs=1e-6
+    )
+
+    # Profile likelihood & confidence intervals probing below lower_bound=0
+    rng2 = np.random.default_rng(31)
+    n2 = 300
+    X2 = rng2.normal(size=(n2, 2))
+    y2 = rng2.binomial(
+        1, 1.0 / (1.0 + np.exp(-(-0.2 + 0.05 * X2[:, 0] - 0.6 * X2[:, 1])))
+    ).astype(float)
+    d2 = CyclopsData.from_arrays(X2, y2, "lr", add_intercept=True)
+    m2 = CyclopsModel(
+        d2,
+        prior=Prior("none", lower_bound=0.0),
+        control=Control(convergence="gap", tolerance=1e-10),
+    )
+    r2 = m2.fit()
+    assert r2.converged and r2.coefficients[2] == 0.0
+    cid = int(d2.covariate_ids[1])
+    grid = np.array([-0.8, -0.4, 0.0, 0.4])
+    prof = m2.profile_likelihood(cid, grid)
+    assert prof.values[2] - prof.values[0] > 1.0  # concave left tail, not clamped at 0
+    ci = m2.confidence_intervals([cid])[0]
+    assert np.isfinite(ci.lower) and ci.lower < 0.0
+    assert np.isfinite(ci.upper) and ci.upper > r2.coefficients[1]
+    at_lower = m2.profile_likelihood(cid, np.array([ci.lower])).values[0]
+    assert r2.log_likelihood - at_lower == pytest.approx(1.92072941, abs=1e-4)

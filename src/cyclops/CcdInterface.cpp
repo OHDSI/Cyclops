@@ -258,8 +258,8 @@ struct OptimizationProfile {
 
 	double objective(double x) {
 		++nEvals;
-		ccd.setBeta(index, x);
 		ccd.setFixedBeta(index, true);
+		ccd.setBeta(index, x);
 		ccd.update(arguments.modeFinding);
 		ccd.setFixedBeta(index, false);
 		double y = ccd.getLogLikelihood() + threshold - max;
@@ -415,7 +415,7 @@ double CcdInterface::profileModel(CyclicCoordinateDescent *ccd, AbstractModelDat
 
 	if (!legacy && arguments.modeFinding.convergenceType == GAP && arguments.modeFinding.algorithmType != AlgorithmType::CCD &&
 	        arguments.modeFinding.algorithmType != AlgorithmType::MM) {
-	    ccd->beginProfileReference(); // refits take chord Newton steps from the mode (Newton plan 2.9)
+	    ccd->beginProfileReference(indices.size() == 1 ? indices[0] : -1); // refits take chord Newton steps from the mode (Newton plan 2.9)
 	}
 
 	std::vector<CyclicCoordinateDescent*> ccdPool;
@@ -781,7 +781,7 @@ double CcdInterface::evaluateProfileModel(CyclicCoordinateDescent *ccd, Abstract
     ccd->makeDirty(); // Reset internal memory
     if (arguments.modeFinding.convergenceType == GAP && arguments.modeFinding.algorithmType != AlgorithmType::CCD &&
 	        arguments.modeFinding.algorithmType != AlgorithmType::MM) {
-        ccd->beginProfileReference(); // refits take chord Newton steps (Newton plan 2.9)
+        ccd->beginProfileReference(index); // refits take chord Newton steps (Newton plan 2.9)
     }
 
     // Each point starts from the solution at the nearest of: the current coefficients, the supplied

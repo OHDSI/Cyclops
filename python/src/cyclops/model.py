@@ -68,6 +68,18 @@ class Prior:
             penalize it. Matches ``createPrior(forceIntercept=)``.
         kinds, variances: Per-covariate overrides; both must be given, each with
             one entry per covariate in covariate-id order.
+        lower_bound: Lower bounds on the coefficients, each 0 or negative
+            (``-inf``: none), as glmnet's ``lower.limits``. One number bounds every
+            coefficient except the intercept (including on intercept-only designs);
+            otherwise one bound per estimated coefficient (as
+            :meth:`CyclopsModel.set_start_values`). Supported on ``"none"``,
+            ``"normal"``, and ``"laplace"`` priors; bounded fits run coordinate
+            descent (``algorithm="newton"``, ``algorithm="mm"`` with
+            ``convergence="gap"``, and ``use_kkt_swindle=True`` raise
+            :class:`CyclopsError`, and duplicate-column merging is skipped).
+            Finite negative bounds apply on the normalized scale when
+            :meth:`CyclopsData.normalize` is used. Matches
+            ``createPrior(lowerBound=)``.
     """
 
     kind: str = "none"
@@ -76,6 +88,7 @@ class Prior:
     force_intercept: bool = False
     kinds: Sequence[str] | None = None
     variances: Sequence[float] | None = None
+    lower_bound: float | Sequence[float] | None = None
 
     def _to_options(self) -> "_cyclops.PriorOptions":
         options = _cyclops.PriorOptions()
@@ -98,6 +111,21 @@ class Prior:
         if self.kinds is not None and self.variances is not None:
             options.kinds = [resolve(PRIOR_KINDS, k, "prior") for k in self.kinds]
             options.variances = [float(v) for v in self.variances]
+
+        if self.lower_bound is not None:
+            raw = np.atleast_1d(np.asarray(self.lower_bound))
+            if raw.ndim != 1 or raw.size == 0 or raw.dtype.kind not in ("i", "u", "f"):
+                raise ValueError(
+                    "lower_bound must be one number or a sequence, every bound 0 "
+                    "or negative (-inf for none)"
+                )
+            bounds = raw.astype(np.float64, copy=False)
+            if np.isnan(bounds).any() or (bounds > 0).any():
+                raise ValueError(
+                    "lower_bound must be one number or a sequence, every bound 0 "
+                    "or negative (-inf for none)"
+                )
+            options.lower_bounds = [float(b) for b in bounds]
 
         return options
 
@@ -382,8 +410,9 @@ class CyclopsModel:
         return self._control
 
     def set_prior(self, prior: Prior) -> "CyclopsModel":
+        options = prior._to_options()
+        self._handle.set_prior(options)
         self._prior = prior
-        self._handle.set_prior(prior._to_options())
         self._set_options()  # the default of merge_duplicates depends on the prior
         return self
 

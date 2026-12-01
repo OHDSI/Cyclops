@@ -61,6 +61,10 @@ struct CyclicCoordinateDescent::NewtonContext {
 	std::vector<int> F;             // free coordinates (normal, Laplace, elastic net or no priors)
 	std::vector<double> precision;  // quadratic precision: 1 / sigma_j^2, or the elastic net's lambda2 (0 otherwise)
 	std::vector<double> lambda;     // L1 rate: Laplace, or the elastic net's lambda1 (0 otherwise)
+	std::vector<double> lowerBound; // the lower bounds over F (setLowerBounds()), empty without any
+	// Some coefficient of F has a lower bound: coordinate descent only (update() runs it), certified by the duality gap
+	// or R with one-sided residuals; the curvature certificates (gsc, Lambda^2 / 2, prox-Newton's) assume no bounds
+	bool bounded = false;
 	std::vector<int> unpenalized;   // positions in F with precision 0, ascending (F and precision are fixed for the fit)
 	bool anyLaplace = false;        // some L1 rate: prox-Newton
 	bool allNormal = true;
@@ -126,7 +130,7 @@ bool CyclicCoordinateDescent::dualGap(NewtonContext& context, double* gap) {
 	std::vector<double> beta(context.F.size());
 	for (size_t i = 0; i < context.F.size(); ++i) beta[i] = hBeta[context.F[i]];
 	++convergenceReport.dualChecks;
-	if (!modelSpecifics.dualObjective(context.F, context.lambda, beta, context.dualIntercept, &dual)) {
+	if (!modelSpecifics.dualObjective(context.F, context.lambda, context.lowerBound, beta, context.dualIntercept, &dual)) {
 		return false;
 	}
 	double penalty = 0.0;
@@ -935,7 +939,8 @@ bool CyclicCoordinateDescent::newtonDirectionCG(NewtonContext& context, Eigen::V
 // this fit (its threads share them), plus the row-wise copy of X_W for engines that keep one (logistic regression reads its columns)
 // R = s' P^-1 s / 2 >= gap (3.1), from the likelihood gradient over F. With every precision p_j > 0 the objective is
 // strongly convex with modulus P = diag(p) through the prior alone, so for any subgradient s of it, f(beta) - f* <=
-// s' P^-1 s / 2; s is the minimum-norm one, soft-thresholded where an L1 rate applies (elastic net)
+// s' P^-1 s / 2; s is the minimum-norm one, soft-thresholded where an L1 rate applies (elastic net), and one-sided at
+// a lower bound (kktResidual())
 double CyclicCoordinateDescent::strongConvexityBound(const NewtonContext& context,
                                                      const std::vector<double>& gradient) const {
 	double sum = 0.0;
@@ -943,7 +948,8 @@ double CyclicCoordinateDescent::strongConvexityBound(const NewtonContext& contex
 		const double b = hBeta[context.F[i]];
 		const double g = gradient[i] + context.precision[i] * b;
 		const double l = context.lambda[i];
-		const double s = (l == 0.0) ? g : (b != 0.0 ? g + (b > 0.0 ? l : -l) : std::max(std::abs(g) - l, 0.0));
+		const double s = atLowerBound(context.F[i], b) ? std::max(-(g + (b >= 0.0 ? l : -l)), 0.0) :
+			((l == 0.0) ? g : (b != 0.0 ? g + (b > 0.0 ? l : -l) : std::max(std::abs(g) - l, 0.0)));
 		sum += s * s / context.precision[i];
 	}
 	return 0.5 * sum;
@@ -1523,10 +1529,15 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 			context.F.push_back(j);
 			context.precision.push_back(precision);
 			context.lambda.push_back(lambda);
+			context.lowerBound.push_back(lowerBound.empty() ? -std::numeric_limits<double>::infinity() : lowerBound[j]);
+			context.bounded = context.bounded || std::isfinite(context.lowerBound.back());
 			context.allNormal = context.allNormal && precision > 0.0 && lambda == 0.0;
 			context.allStrong = context.allStrong && precision > 0.0;
 			context.anyLaplace = context.anyLaplace || lambda > 0.0;
 		}
+	}
+	if (!context.bounded) {
+		context.lowerBound.clear();
 	}
 	// tau_eff = tau times the mean positive weight (3.3, D3), over the rows logistic regression sees: a plr subject's
 	// weight counts once for each of its person-interval rows, as on lr's expanded rows (setUpColumnRows())
@@ -1556,6 +1567,10 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		int unpenalized = 0;
 		for (size_t i = 0; i < context.F.size() && eligible; ++i) {
 			eligible = context.precision[i] == 0.0;
+			// (the dual point refits the unpenalized column as free: with its bound active the gap could not close)
+			if (context.lambda[i] == 0.0 && context.bounded && std::isfinite(context.lowerBound[i])) {
+				eligible = false;
+			}
 			if (context.lambda[i] == 0.0) {
 				++unpenalized;
 				context.dualIntercept = static_cast<int>(i);
@@ -1615,7 +1630,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	// Profile and confint refits (2.9): chord Newton steps on the reference Hessian, at most 8, before the usual
 	// driver and its cost estimates
 	if (profileActive && profileReference && convergenceType == GAP && algorithmType != AlgorithmType::CCD &&
-			!context.anyLaplace && !saturated()) {
+			!context.anyLaplace && !context.bounded && !saturated()) {
 		for (int chord = 0; chord < 8 && iteration < maxIterations; ++chord) {
 			++iteration;
 			++convergenceReport.newtonIterations;
@@ -1712,7 +1727,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		newtonCost = context.conjugateGradient ? cgRatio : costRatio;
 		convergenceReport.costRatio = newtonCost;
 	};
-	if (!kktGuided) prepareNewton();
+	if (!kktGuided && !context.bounded) prepareNewton(); // (bounded fits take no Newton steps: no cost, no budget refusal)
 
 	const int warmStart = context.anyLaplace ? 10 : 3; // 2.4 step 2: 10 when Laplace coordinates screen
 	const int stopFrom = 3; // stop tests start after 3 cycles even when Newton waits for the longer warm start
@@ -1800,6 +1815,8 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	int certifyAfter = 0;
 	int certifyFailures = 0;
 	double R = NAN;
+	double lastCheckedR = NAN;
+	int rStallCycles = 0;
 	double gHat = NAN;
 	std::vector<double> decreases;
 	lastReturnFlag = MAX_ITERATIONS;
@@ -1840,9 +1857,12 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 			const bool dual = context.dualEligible && dualGap(context, &gap); // at the coefficients returned
 			if (kktGuided && context.allStrong) { // R at the coefficients returned (the kkt-guided sweeps do not keep it)
 				std::vector<double> gradient;
-				if (modelSpecifics.fullGradient(context.F, gradient)) R = strongConvexityBound(context, gradient);
+				if (modelSpecifics.fullGradient(context.F, gradient)) {
+					R = strongConvexityBound(context, gradient);
+					convergenceReport.R = R;
+				}
 			}
-			finish(MAX_ITERATIONS, "none", context.allNormal ? R : (dual ? gap :
+			finish(MAX_ITERATIONS, "none", context.allStrong ? R : (dual ? gap :
 				(std::isfinite(convergenceReport.lambda2Half) ? convergenceReport.lambda2Half : gHat)));
 			break;
 		}
@@ -2006,6 +2026,10 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 					if (modelSpecifics.fullGradient(context.F, gradient)) {
 						R = strongConvexityBound(context, gradient);
 						convergenceReport.R = R;
+						if (std::isnan(R)) {
+							finish(ILLCONDITIONED, "none", NAN);
+							break;
+						}
 						if (R <= context.tauEff) {
 							finish(SUCCESS, "R", R);
 							break;
@@ -2020,6 +2044,18 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				// a bound that no longer halves while the kkt criterion fell tenfold is at the rounding floor (as dualStop()'s):
 				// stop there
 				const double kktNow = getKktCriterion();
+				// If R overflowed to +Inf on a bounded fit (e.g. huge normal variance), tighten kktTolerance until the
+				// floor rather than entering a curvature-less legacyCertify loop
+				if (context.allStrong && context.bounded && std::isinf(bound)) {
+					if (kktTolerance <= 1e-12 || !affordable(2.0 * decadeCycles)) {
+						finish(SUCCESS, "none", estimate);
+						break;
+					}
+					kktTolerance = std::max(std::min(kktTolerance, kktNow) * 1e-2, 1e-12);
+					kktConsecutive = 0;
+					interceptFloor = std::min(interceptFloor, kktTolerance);
+					continue;
+				}
 				// (the kkt tolerance tightens from the criterion, so it falls tenfold between stops, except at its floor)
 				if (std::isfinite(bound) && std::isfinite(lastBound) && bound > 0.5 * lastBound &&
 						(kktNow <= 0.1 * lastStopKkt || kktTolerance <= 1e-12)) {
@@ -2047,7 +2083,13 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				}
 				if (!std::isfinite(std::min(ccdCycles, newtonCycles)) && !gapFromDefaults) {
 					legacyCertify = true; // a given "gap" is certified, by the curvature certificates below
-					prepareNewton();
+					activeSetEvery = 0;
+					nextCycleFull = true;
+					decreases.clear(); // do not mix active-set multi-cycle epochs with full sweeps
+					gHat = (decrease == 0.0) ? 0.0 : std::numeric_limits<double>::infinity();
+					lastCheckedR = NAN;
+					rStallCycles = 0;
+					if (!context.bounded) prepareNewton();
 					certifyAfter = cycles;
 				} else if (!std::isfinite(std::min(ccdCycles, newtonCycles)) || !affordable(std::min(ccdCycles, newtonCycles))) {
 					finish(SUCCESS, "none", std::isfinite(bound) ? bound : estimate); // the kkt stop, with the bound in hand
@@ -2079,7 +2121,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		// estimate reads at most a few times low, E16); every 16th cycle computes it regardless, since the estimate
 		// reads far too high where the rate nears 1
 		const bool farAway = std::isfinite(gHat) && gHat > 1e3 * context.tauEff && cycles > 1 && cycles % 16 != 0;
-		if (context.allStrong && !farAway && !kktGuided) {
+		if (context.allStrong && !farAway && (!kktGuided || legacyCertify)) {
 			std::vector<double> gradient;
 			if (modelSpecifics.fullGradient(context.F, gradient)) {
 				R = strongConvexityBound(context, gradient);
@@ -2136,12 +2178,35 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		}
 
 		// A curvature certificate on the CCD path: once the estimate is within 100 tau_eff and finishing on CCD
-		// costs more than one H (or it is already below tau_eff), with 2^k cycles between failed attempts
-		if ((!kktGuided || legacyCertify) && convergenceType == GAP && context.conjugateGradient && !context.allNormal && cycles >= stopFrom &&
-				gHat <= context.tauEff && !stepsLimited) { // no curvature certificate within the memory budget
+		// costs more than one H (or it is already below tau_eff), with 2^k cycles between failed attempts. None within
+		// the memory budget (Newton-CG) or under lower bounds: the estimate stops the fit, with the duality gap where it
+		// applies (all-normal fits have R, above)
+		const bool noCurvature = context.conjugateGradient || context.bounded;
+		if ((!kktGuided || legacyCertify) && convergenceType == GAP && noCurvature && !context.allStrong &&
+				cycles >= stopFrom && gHat <= context.tauEff && !stepsLimited) {
 			if (stopOnEstimate()) break;
 		}
-		if ((!kktGuided || legacyCertify) && convergenceType == GAP && !context.conjugateGradient && cycles >= stopFrom && cycles >= certifyAfter &&
+		if ((!kktGuided || legacyCertify) && convergenceType == GAP && noCurvature && context.allStrong &&
+				cycles >= stopFrom && gHat <= context.tauEff && !stepsLimited) {
+			// All-strong fits without curvature certificates certify via R above; if R stalls at a rounding floor
+			// (weak normal prior or tight tolerance), stop uncertified rather than spinning until maxIterations
+			if (std::isfinite(R)) {
+				if (decrease == 0.0 || (std::isfinite(lastCheckedR) && R > 0.5 * lastCheckedR)) {
+					++rStallCycles;
+				} else {
+					rStallCycles = 0;
+				}
+				lastCheckedR = R;
+				if (rStallCycles >= 2) {
+					finish(SUCCESS, "none", R);
+					break;
+				}
+			} else if (decrease == 0.0 && ++rStallCycles >= 2) {
+				finish(SUCCESS, "none", gHat);
+				break;
+			}
+		}
+		if ((!kktGuided || legacyCertify) && convergenceType == GAP && !noCurvature && cycles >= stopFrom && cycles >= certifyAfter &&
 				!stepsLimited) {
 			const double estimate = context.allNormal ? R : gHat;
 			const double remaining = context.allNormal ?
@@ -2282,11 +2347,25 @@ std::shared_ptr<const CyclicCoordinateDescent::ProfileReference> CyclicCoordinat
 	return reference;
 }
 
-void CyclicCoordinateDescent::beginProfileReference() {
+void CyclicCoordinateDescent::beginProfileReference(int profiledIndex) {
 	profileActive = false;
 	profileReference.reset();
 	profileFactor.reset();
 	if (!modelSpecifics.supportsSecondOrder() || usingGPU || usingCUDA || syncCV) {
+		return;
+	}
+	// Profiling fixes at most one coefficient: if another free coefficient remains bounded, every refit runs CCD
+	// without chord Newton steps, so skip building the dense reference Hessian
+	int boundedFree = 0;
+	for (size_t j = 0; j < lowerBound.size(); ++j) {
+		if (!fixBeta[j] && std::isfinite(lowerBound[j])) {
+			if (profiledIndex >= 0 && static_cast<int>(j) != profiledIndex) {
+				return;
+			}
+			++boundedFree;
+		}
+	}
+	if (boundedFree >= 2) {
 		return;
 	}
 	// The mode's reference survives between profile calls on the same fit (the adaptive profile calls in batches),

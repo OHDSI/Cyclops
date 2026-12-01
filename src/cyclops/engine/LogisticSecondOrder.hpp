@@ -96,7 +96,10 @@ bool ModelSpecifics<BaseModel,RealType>::lrFullGradient(const std::vector<int>& 
 // coefficients, offsets), the problem min_beta_F sum_k w_k (log(1 + e^eta_k) - y_k eta_k) + sum_j lambda_j |beta_j| has
 // the dual  max_theta  -sum_k w_k h(y_k - theta_k / w_k) - theta' o,  h(u) = u log u + (1 - u) log(1 - u),
 // subject to |X_j' theta| <= lambda_j for the penalized columns of F and sum_k theta_k = 0 when an intercept is free
-// (by Fenchel-Young, f(beta) >= that objective - beta_0 sum_k theta_k for any beta). A point from the current state:
+// (by Fenchel-Young, f(beta) >= that objective - beta_0 sum_k theta_k for any beta). A column with a lower bound
+// l_j <= 0 (beta_j >= l_j) has the conjugate of lambda_j |b| over b >= l_j instead: X_j' theta <= lambda_j, and the
+// dual loses -l_j max(0, -X_j' theta - lambda_j) (0 for l_j = 0); bounded unpenalized columns are excluded by the
+// caller (dualEligible), since refitting a bounded intercept as free could leave a non-closing gap. A point from the current state:
 // theta = s w (y - q), q = sigma(eta + c) + r / sum(w): c refits the free intercept alone and the residual r of that
 // refit is shifted out, so sum_k theta_k = 0 whatever the refit reached (without a free intercept c = r = 0); s =
 // min(1, lambda_j / |X_j' theta|) over the penalized columns, so y_k - theta_k / w_k stays in [0, 1]; and theta' o =
@@ -105,12 +108,14 @@ bool ModelSpecifics<BaseModel,RealType>::lrFullGradient(const std::vector<int>& 
 // free intercept is one on every row (weighted or not), the shifted q stays in [0, 1], and every value is finite
 template <class BaseModel, typename RealType>
 bool ModelSpecifics<BaseModel,RealType>::dualObjective(const std::vector<int>& F, const std::vector<double>& lambda,
+                                                        const std::vector<double>& lowerBound,
                                                         const std::vector<double>& beta, int intercept, double* dual) {
 	if (!logisticSecondOrder) {
 		return false;
 	}
 	flushIntercept();
-	if (!lrReady() || lambda.size() != F.size() || beta.size() != F.size() || hXBeta.size() < K) {
+	if (!lrReady() || lambda.size() != F.size() || beta.size() != F.size() || hXBeta.size() < K ||
+			(!lowerBound.empty() && lowerBound.size() != F.size())) {
 		return false;
 	}
 	double weightSum = 0.0, positive = 0.0;
@@ -186,37 +191,68 @@ bool ModelSpecifics<BaseModel,RealType>::dualObjective(const std::vector<int>& F
 		return false;
 	}
 	std::vector<double> a(K, 0.0), q(K, 0.0);
-	double thetaEta = 0.0;
+	double thetaEta = 0.0, thetaEtaComp = 0.0;
 	for (size_t k = 0; k < K; ++k) {
 		const double w = static_cast<double>(hKWeight[k]);
 		if (w == 0.0) continue;
 		q[k] = sigma(static_cast<double>(hXBeta[k]) + c) + shift;
 		if (!(q[k] >= 0.0 && q[k] <= 1.0)) return false;
 		a[k] = w * (static_cast<double>(hY[k]) - q[k]);
-		thetaEta += a[k] * static_cast<double>(hXBeta[k]);
+		grouped::addCompensated(thetaEta, thetaEtaComp, a[k] * static_cast<double>(hXBeta[k]));
 	}
-	double s = 1.0;
-	double thetaO = thetaEta; // theta' o with theta = s a, scaled below
+	thetaEta += thetaEtaComp;
+	double sActive = 1.0, sInactive = 1.0;
+	auto boundOf = [&](size_t i) {
+		return lowerBound.empty() ? -std::numeric_limits<double>::infinity() : lowerBound[i];
+	};
+	std::vector<double> dots(F.size());
 	for (size_t i = 0; i < F.size(); ++i) {
 		const double dot = lrColumnDot(F[i], a, false);
 		if (!std::isfinite(dot)) return false;
-		if (lambda[i] > 0.0 && std::abs(dot) > 0.0) s = std::min(s, lambda[i] / std::abs(dot));
-		thetaO -= beta[i] * dot;
+		dots[i] = dot;
+		const double lb = boundOf(i);
+		sActive = dualScaleLimit(sActive, dot, lambda[i], lb);
+		// Columns strictly above a finite bound may also be scaled two-sidedly (a smaller valid scale avoids
+		// amplifying rounding noise by -lb when a loose negative bound is inactive)
+		sInactive = dualScaleLimit(sInactive, dot, lambda[i],
+			(std::isfinite(lb) && beta[i] > lb) ? -std::numeric_limits<double>::infinity() : lb);
 	}
-	thetaO *= s;
-	double value = 0.0, compensation = 0.0; // compensated (Neumaier)
-	for (size_t k = 0; k < K; ++k) {
-		const double w = static_cast<double>(hKWeight[k]);
-		if (w == 0.0) continue;
-		const double y = static_cast<double>(hY[k]);
-		const double u = y - s * (y - q[k]);
-		if (!(u >= 0.0 && u <= 1.0)) return false;
-		grouped::addCompensated(value, compensation,
-			-w * ((u > 0.0 ? u * std::log(u) : 0.0) + (u < 1.0 ? (1.0 - u) * std::log(1.0 - u) : 0.0)));
+	auto evaluateAt = [&](double s, double* out) {
+		double value = 0.0, compensation = 0.0; // compensated (Neumaier)
+		for (size_t k = 0; k < K; ++k) {
+			const double w = static_cast<double>(hKWeight[k]);
+			if (w == 0.0) continue;
+			const double y = static_cast<double>(hY[k]);
+			const double u = y - s * (y - q[k]);
+			if (!(u >= 0.0 && u <= 1.0)) return false;
+			grouped::addCompensated(value, compensation,
+				-w * ((u > 0.0 ? u * std::log(u) : 0.0) + (u < 1.0 ? (1.0 - u) * std::log(1.0 - u) : 0.0)));
+		}
+		grouped::addCompensated(value, compensation, -s * thetaEta);
+		for (size_t i = 0; i < F.size(); ++i) {
+			grouped::addCompensated(value, compensation,
+				dualCoordinateTerm(beta[i], s * dots[i], lambda[i], boundOf(i)));
+		}
+		*out = value + compensation;
+		return std::isfinite(*out);
+	};
+	double best = -std::numeric_limits<double>::infinity();
+	bool ok = false;
+	double candidate = NAN;
+	if (evaluateAt(sActive, &candidate)) {
+		best = candidate;
+		ok = true;
 	}
-	value += compensation - thetaO;
-	*dual = value;
-	return std::isfinite(value);
+	if (sInactive < sActive) {
+		const double sNudged = std::nextafter(sInactive, 0.0); // 1-ULP guard for extreme negative bounds
+		if (evaluateAt(sNudged, &candidate)) {
+			if (!ok || candidate > best) best = candidate;
+			ok = true;
+		}
+	}
+	if (!ok) return false;
+	*dual = best;
+	return true;
 }
 
 template <class BaseModel, typename RealType>
