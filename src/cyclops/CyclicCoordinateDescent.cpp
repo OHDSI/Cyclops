@@ -222,6 +222,7 @@ CyclicCoordinateDescent::CyclicCoordinateDescent(const CyclicCoordinateDescent& 
 	// at the log-odds of the outcome, and fixed coefficients stay fixed
 	startingBeta = copy.startingBeta;
 	fixBeta = copy.fixBeta;
+	lowerBound = copy.lowerBound;
 }
 
 CyclicCoordinateDescent::~CyclicCoordinateDescent(void) {
@@ -549,6 +550,74 @@ void CyclicCoordinateDescent::setFixedBeta(int i, bool value) {
 	fixBeta[i] = value;
 }
 
+void CyclicCoordinateDescent::setLowerBounds(const std::vector<double>& bounds) {
+	if (!bounds.empty() && bounds.size() != static_cast<size_t>(J)) {
+		std::ostringstream stream;
+		stream << "Must provide a lower bound for each coefficient (" << J << " expected, " << bounds.size() << " given)";
+		error->throwError(stream);
+	}
+	bool any = false;
+	for (double bound : bounds) {
+		if (std::isnan(bound) || bound > 0.0) { // a positive bound would make the start at 0 infeasible (as glmnet)
+			std::ostringstream stream;
+			stream << "Lower bounds must be 0 or negative (-Inf for none)";
+			error->throwError(stream);
+		}
+		any = any || std::isfinite(bound);
+	}
+	lowerBound = any ? bounds : std::vector<double>();
+}
+
+bool CyclicCoordinateDescent::anyLowerBound() const {
+	for (size_t j = 0; j < lowerBound.size(); ++j) {
+		if (!fixBeta[j] && std::isfinite(lowerBound[j])) return true;
+	}
+	return false;
+}
+
+priors::GradientHessian CyclicCoordinateDescent::kktResidual(int index, double gradient, double beta) const {
+	if (!atLowerBound(index, beta)) {
+		return jointPrior->getKktResidual(index, gradient, beta);
+	}
+	// At the bound the subdifferential is (-Inf, r], r the right derivative of -log likelihood - log prior: its
+	// minimum-norm element is 0 when r >= 0 and r otherwise
+	double precision = 0.0, lambda = 0.0;
+	if (!jointPrior->getNewtonPenalty(index, &precision, &lambda)) {
+		return priors::GradientHessian(NAN, 0.0);
+	}
+	const double right = gradient + precision * beta + (beta >= 0.0 ? lambda : -lambda);
+	return priors::GradientHessian(std::max(-right, 0.0), precision); // (NaN stays NaN)
+}
+
+bool CyclicCoordinateDescent::isOptimalAtBounds() {
+	checkAllLazyFlags();
+	setOutcomeScale();
+	for (int index = 0; index < J; ++index) {
+		if (!fixBeta[index]) {
+			if (useZeroCertificates && certifiedZero(index)) {
+				countCertifiedZero(index);
+				continue;
+			}
+			computeNumeratorForGradient(index);
+			priors::GradientHessian gh;
+			computeGradientAndHessian(index, &gh.first, &gh.second);
+			if (!(gh.second >= 0.0)) {
+				return false; // negative or NaN curvature: do not mask POOR_BLR_STEP
+			}
+			const double rawDelta = boundedDelta(gh, index);
+			const double scaled = scaledKktResidual(index, rawDelta, gh);
+			if (std::isnan(scaled)) {
+				if (heldAtZero(index, rawDelta)) continue;
+				return false;
+			}
+			if (scaled > 1e-10) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 void CyclicCoordinateDescent::checkAllLazyFlags(void) {
 	if (!xBetaKnown) {
 		computeXBeta();
@@ -838,6 +907,40 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 	// Second-order paths (Newton plan 2.10): an ineligible fit errors when "gap" or "newton" was asked for, and
 	// runs the fitter's previous criterion on CCD when "auto" + "gap" came from the defaults
 	convergenceReport = ConvergenceReport();
+	// Lower bounds (setLowerBounds()): coordinate descent only, on priors whose one-sided kkt residual is known; a start
+	// below a bound (given, or left by an earlier fit) starts at the bound
+	const bool bounded = anyLowerBound();
+	if (bounded) {
+		std::ostringstream stream;
+		if (usingGPU || usingCUDA || syncCV) {
+			stream << "Lower bounds need the CPU, without synchronized cross-validation folds";
+		} else if (algorthmType == AlgorithmType::MM && convergenceType == GAP) { // (MM keeps no step decreases to estimate from)
+			stream << "The \"gap\" criterion with lower bounds needs coordinate descent (algorithm \"auto\" or \"ccd\")";
+		} else if (algorthmType == AlgorithmType::NEWTON) {
+			stream << "Newton steps are not available with lower bounds; use algorithm \"auto\" or \"ccd\"";
+		} else if (arguments.useKktSwindle) {
+			stream << "The kkt swindle is not available with lower bounds";
+		}
+		for (int j = 0; j < J && stream.tellp() == 0; ++j) {
+			double precision = 0.0, lambda = 0.0;
+			if (!fixBeta[j] && std::isfinite(lowerBound[j]) && !jointPrior->getNewtonPenalty(j, &precision, &lambda)) {
+				stream << "Lower bounds need a normal, Laplace, elastic net or no prior on the bounded coefficients";
+			}
+		}
+		if (stream.tellp() != 0) {
+			error->throwError(stream);
+		}
+	}
+	// (fixed coefficients keep their value, whatever their bound: profiles fix a coefficient on both sides of its estimate)
+	auto projectOntoBounds = [this, bounded]() {
+		for (int j = 0; j < J && bounded; ++j) {
+			if (!fixBeta[j] && hBeta[j] < lowerBound[j]) {
+				hBeta[j] = lowerBound[j];
+				xBetaKnown = false;
+			}
+		}
+	};
+	projectOntoBounds();
 	if (convergenceType == GAP || algorthmType == AlgorithmType::AUTO || algorthmType == AlgorithmType::NEWTON) {
 		std::string reason = secondOrderIneligibility();
 		if (reason.empty() && arguments.useKktSwindle) {
@@ -865,14 +968,14 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 	initialBound = arguments.initialBound;
 	// "auto" runs the kkt-guided coordinate descent for fits without L1 penalties only: Laplace and elastic-net fits keep the
 	// Newton-first path, which was faster on real PatientLevelPrediction designs (prox-Newton over a small working set);
-	// an explicit "ccd" with "gap" is kkt-guided whatever the priors
+	// an explicit "ccd" with "gap" is kkt-guided whatever the priors, and so is "auto" under lower bounds (no Newton steps)
 	bool anyL1 = false;
 	for (int j = 0; j < J && !anyL1; ++j) {
 		double precision = 0.0, lambda = 0.0;
 		anyL1 = !fixBeta[j] && jointPrior->getNewtonPenalty(j, &precision, &lambda) && lambda > 0.0;
 	}
-	kktGuided = convergenceType == GAP && (algorthmType == AlgorithmType::CCD || (algorthmType == AlgorithmType::AUTO && !anyL1)) &&
-		(hXI.getModelType() == ModelType::LOGISTIC || hXI.getModelType() == ModelType::POOLED_LOGISTIC) && !usingGPU && !usingCUDA && !syncCV && !profileActive;
+	kktGuided = convergenceType == GAP && (algorthmType == AlgorithmType::CCD || (algorthmType == AlgorithmType::AUTO && (!anyL1 || bounded))) &&
+		(hXI.getModelType() == ModelType::LOGISTIC || hXI.getModelType() == ModelType::POOLED_LOGISTIC) && !usingGPU && !usingCUDA && !syncCV && !(profileActive && !bounded);
 	// Active-set cycling relies on full sweeps for its stop tests: those of the kkt criterion, or those of the kkt-guided
 	// "gap" path (findModeGap(), which decides only after full sweeps; logistic cycles are serial whatever the threads).
 	// Other criteria and models sweep every cycle (cross-validation fold fits may use another criterion than the fit)
@@ -884,6 +987,9 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 	// (a negative budget: "gap" given for these fits, e.g. cross-validation folds with their own criterion, certifies)
 	gapFromDefaults = convergenceType == GAP && algorthmType == AlgorithmType::AUTO &&
 		arguments.fallbackConvergenceType >= 0 && arguments.certificationBudget >= 0.0;
+	if (bounded && algorthmType == AlgorithmType::AUTO) {
+		algorthmType = AlgorithmType::CCD; // no Newton steps: they would need a projected (box-constrained) Newton
+	}
 	kktGuidedTolerance = arguments.kktGuidedTolerance;
 	certificationBudget = arguments.certificationBudget;
 	adaptiveIntercept = (convergenceType == KKT || kktGuided) && arguments.adaptiveIntercept; // its floor is a kkt tolerance
@@ -915,8 +1021,9 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 	aliasGroups.clear();
 	priors::JointPriorPtr unmergedPrior = jointPrior;
 	// (plr: columns equal in X and in their time-basis column, so equal on the person-interval rows, as lr on the
-	// expanded rows finds them)
-	if (arguments.mergeDuplicates && !arguments.useKktSwindle && !syncCV && !usingGPU && !usingCUDA) {
+	// expanded rows finds them). Not under lower bounds: a group's prior and bound would have to combine its members'
+	// (and coordinate descent does without the merge)
+	if (arguments.mergeDuplicates && !bounded && !arguments.useKktSwindle && !syncCV && !usingGPU && !usingCUDA) {
 		findAliasGroups();
 		if (!aliasGroups.empty()) {
 			std::vector<int> groupSize(J, 1);
@@ -973,6 +1080,7 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 	        // Reset beta and shrink bounding box
 	        initialBound /= 10.0;
             resetBeta();
+            projectOntoBounds(); // (the start may be below a bound)
 	    } else {
 	        done = true;
 	    }
@@ -1362,7 +1470,8 @@ void CyclicCoordinateDescent::findDivergentCoefficients() {
 		separationCache[columns[c]] = static_cast<signed char>(direction[c]);
 	}
 	for (int j : all) {
-		if (separationCache[j] != 0) {
+		// (a coefficient separated towards -Inf stops at its lower bound: not divergent)
+		if (separationCache[j] != 0 && !(separationCache[j] < 0 && !lowerBound.empty() && std::isfinite(lowerBound[j]))) {
 			divergentDirection[j] = separationCache[j];
 			divergentCoefficients.push_back(j);
 		}
@@ -1614,8 +1723,11 @@ bool CyclicCoordinateDescent::performCheckConvergence(int convergenceType,
             illconditioned = true;
         } else {
             conv = computeConvergenceCriterion(thisObjFunc, *lastObjFunc);
+            // (under lower bounds, a first cycle that moves nothing because every coefficient is optimal where it
+            // started — typically covariates at their bound and an intercept at its warm start — is the optimum)
             if (conv == 0.0 && iteration == 1 && convergenceType != ONE_STEP &&
-                !std::all_of(std::begin(fixBeta), std::end(fixBeta), [](bool fixed) { return fixed; })
+                !std::all_of(std::begin(fixBeta), std::end(fixBeta), [](bool fixed) { return fixed; }) &&
+                !(anyLowerBound() && isOptimalAtBounds())
             ) {
                 std::ostringstream stream;
                 stream << "\nWarning: BLR gradient is ill-conditioned\n"
@@ -1933,6 +2045,9 @@ void CyclicCoordinateDescent::findMode(
                     if (delta != 0.0) {
                         sufficientStatisticsKnown = false;
                         hBeta[index] += delta;
+                        if (!lowerBound.empty() && hBeta[index] < lowerBound[index]) {
+                            hBeta[index] = lowerBound[index]; // (rounding; X beta is recomputed below)
+                        }
 
                         // std::cerr << " : " << index << " " << hBeta[index] << " " << delta;
 
@@ -2011,11 +2126,20 @@ void CyclicCoordinateDescent::findMode(
 							accumulateKkt(index, delta, lastGradientHessian);
 						}
 						delta = applyBounds(delta, index);
-						if (trackStepDecrease) {
+						if (trackStepDecrease && delta != 0.0) {
 							double precision = 0.0;
-							double rate = 0.0; // the L1 rate (unused): the step counts the quadratic part, normal or elastic net
+							double rate = 0.0; // the L1 rate: quadratic part, plus the linear model decrease on bound-clamped steps
 							jointPrior->getNewtonPenalty(index, &precision, &rate);
-							shadowStepDecrease += 0.5 * (lastGradientHessian.second + precision) * delta * delta;
+							double stepDecrease = 0.5 * (lastGradientHessian.second + precision) * delta * delta;
+							if (!lowerBound.empty() && std::isfinite(lowerBound[index]) && hBeta[index] + delta <= lowerBound[index]) {
+								const double b = hBeta[index];
+								const double modelDecrease = -(lastGradientHessian.first + precision * b) * delta -
+									stepDecrease + rate * (std::abs(b) - std::abs(b + delta));
+								if (std::isfinite(modelDecrease) && modelDecrease > stepDecrease) {
+									stepDecrease = modelDecrease;
+								}
+							}
+							shadowStepDecrease += stepDecrease;
 						}
 						if (activeSetEvery != 0) {
 							lastStepSE[index] = std::abs(delta) * std::sqrt(std::max(lastGradientHessian.second, 0.0));
@@ -2310,6 +2434,15 @@ double CyclicCoordinateDescent::getNullModelVariance(const ModeFindingArguments&
 		return -1.0;
 	}
 
+	struct HyperpriorRestore {
+		CyclicCoordinateDescent* self;
+		double saved;
+		~HyperpriorRestore() {
+			self->setHyperprior(0, saved);
+			self->resetBeta();
+		}
+	} restore{this, saved};
+
 	setHyperprior(0, 1E-30); // lambda = sqrt(2E30): only the unpenalized coefficients move
 	resetBeta();
 	update(arguments);
@@ -2318,11 +2451,12 @@ double CyclicCoordinateDescent::getNullModelVariance(const ModeFindingArguments&
 	double lambdaMax = 0.0;
 	for (int j = 0; j < J; ++j) {
 		if (kinkFraction[j] > 0.0) {
-			lambdaMax = std::max(lambdaMax, std::abs(getLogLikelihoodGradient(j)) / kinkFraction[j]);
+			const double gradient = getLogLikelihoodGradient(j);
+			// (at a lower bound of 0, only a log likelihood gradient upwards moves it)
+			const double size = atLowerBound(j, 0.0) ? std::max(gradient, 0.0) : std::abs(gradient);
+			lambdaMax = std::max(lambdaMax, size / kinkFraction[j]);
 		}
 	}
-	setHyperprior(0, saved);
-	resetBeta();
 
 	return (lambdaMax > 0.0 && std::isfinite(lambdaMax)) ? 2.0 / (lambdaMax * lambdaMax) : -1.0;
 }
@@ -2521,7 +2655,7 @@ void CyclicCoordinateDescent::mmUpdateAllBeta(std::vector<double>& delta,
 
             gh[j].second /= scale;
 
-            delta[j] = jointPrior->getDelta(gh[j], hBeta, j, *this);
+            delta[j] = boundedDelta(gh[j], j); // a separable majorizer: projected coordinate by coordinate
             // TODO this is only correct when joints are independent across dimensions
         } else {
             delta[j] = 0.0;
@@ -2572,13 +2706,22 @@ void CyclicCoordinateDescent::cycleWithConcurrentGradients(const std::function<v
 		return !skipped(j) && hBeta[j] == 0.0 &&
 			(stayedAtZero[j] || hasZeroKink(j));
 	};
-	auto finish = [this, &log](int index, double delta, bool candidate, double curvature) {
+	auto finish = [this, &log](int index, double delta, bool candidate, double curvature, double gradient, bool certified) {
 		delta = applyBounds(delta, index);
-		if (trackStepDecrease) { // as in the serial cycle, in the same coordinate order
+		if (trackStepDecrease && delta != 0.0) { // as in the serial cycle, in the same coordinate order
 			double precision = 0.0;
-			double rate = 0.0; // the L1 rate (unused): the step counts the quadratic part, normal or elastic net
+			double rate = 0.0;
 			jointPrior->getNewtonPenalty(index, &precision, &rate);
-			shadowStepDecrease += 0.5 * (curvature + precision) * delta * delta;
+			double stepDecrease = 0.5 * (curvature + precision) * delta * delta;
+			if (!lowerBound.empty() && std::isfinite(lowerBound[index]) && hBeta[index] + delta <= lowerBound[index]) {
+				const double b = hBeta[index];
+				const double modelDecrease = -(gradient + precision * b) * delta -
+					stepDecrease + rate * (std::abs(b) - std::abs(b + delta));
+				if (std::isfinite(modelDecrease) && modelDecrease > stepDecrease) {
+					stepDecrease = modelDecrease;
+				}
+			}
+			shadowStepDecrease += stepDecrease;
 		}
 		if (activeSetEvery != 0) {
 			lastStepSE[index] = std::abs(delta) * std::sqrt(std::max(curvature, 0.0));
@@ -2595,7 +2738,9 @@ void CyclicCoordinateDescent::cycleWithConcurrentGradients(const std::function<v
 			changed = changed || interceptState.extraSteps != steps;
 		}
 		stayedAtZero[index] = (delta == 0.0 && hBeta[index] == 0.0);
-		cycleWork += (delta != 0.0 ? 1.5 : 1.0) * columnWork[index]; // as the serial cycle counts it
+		if (!certified) {
+			cycleWork += (delta != 0.0 ? 1.5 : 1.0) * columnWork[index]; // as the serial cycle counts it
+		}
 		if (candidate) {
 			moveRate = 0.99 * moveRate + 0.01 * (delta != 0.0 ? 1.0 : 0.0);
 		}
@@ -2641,9 +2786,9 @@ void CyclicCoordinateDescent::cycleWithConcurrentGradients(const std::function<v
 		bool changed = false;
 		while (q < span.size() && !changed) {
 			const SpanMember& member = span[q++];
-			if (member.certified) { // as in the serial cycle; not counted in moveRate
+			if (member.certified) { // as in the serial cycle; not counted in moveRate or cycleWork
 				countCertifiedZero(member.index);
-				changed = finish(member.index, 0.0, false, 0.0);
+				changed = finish(member.index, 0.0, false, 0.0, 0.0, true);
 				continue;
 			}
 			double delta;
@@ -2654,7 +2799,7 @@ void CyclicCoordinateDescent::cycleWithConcurrentGradients(const std::function<v
 					g.second = 0.0;
 				}
 				lastGradientHessian = g;
-				delta = jointPrior->getDelta(g, hBeta, member.index, *this);
+				delta = boundedDelta(g, member.index);
 			} else {
 				delta = ccdUpdateBeta(member.index);
 			}
@@ -2664,7 +2809,7 @@ void CyclicCoordinateDescent::cycleWithConcurrentGradients(const std::function<v
 			if (trackKkt) {
 				accumulateKkt(member.index, delta, lastGradientHessian);
 			}
-			changed = finish(member.index, delta, member.candidate, lastGradientHessian.second);
+			changed = finish(member.index, delta, member.candidate, lastGradientHessian.second, lastGradientHessian.first, false);
 		}
 		position = span[q - 1].position + 1;
 	}
@@ -2705,12 +2850,12 @@ double CyclicCoordinateDescent::ccdUpdateBeta(int index) {
 	}
 	lastGradientHessian = gh;
 
-	return jointPrior->getDelta(gh, hBeta, index, *this);
+	return boundedDelta(gh, index);
 }
 
 double CyclicCoordinateDescent::scaledKktResidual(int index, double rawDelta,
                                                   const priors::GradientHessian& gh) const {
-	const auto residual = jointPrior->getKktResidual(index, gh.first, hBeta[index]);
+	const auto residual = kktResidual(index, gh.first, hBeta[index]);
 	double size = residual.first;
 	double curvature = gh.second + residual.second;
 	if (std::isnan(size)) { // prior without a residual: its Newton step in units of curvature
@@ -2921,6 +3066,11 @@ bool CyclicCoordinateDescent::certifiedZero(int index) const {
 	}
 	// plus the rounding of the two gradient sums (at most rows terms in [-1, 1], each)
 	const double rounding = 4.0 * eps * rows * rows;
+	if (atLowerBound(index, 0.0)) { // one-sided: the gradient stays at or above -lambda
+		const double low = c.gradient - down - rounding;
+		const double lower = low - std::abs(low) * 1E-9;
+		return std::isfinite(lower) && kktResidual(index, lower, 0.0).first == 0.0;
+	}
 	const double bound = std::max(c.gradient + up + rounding, -(c.gradient - down - rounding)) * (1.0 + 1E-9);
 	return std::isfinite(bound) && jointPrior->getKktResidual(index, bound, 0.0).first == 0.0; // bound <= lambda
 }
@@ -2969,6 +3119,9 @@ void CyclicCoordinateDescent::trackInterceptGradient(int index, double delta, do
 	if (s.boundedExtra) { // an extra step of this cycle was cut short by the bound: none more until the next cycle
 		return;
 	}
+	if (atLowerBound(interceptIndex, hBeta[interceptIndex]) && s.gradient >= 0.0) {
+		return; // intercept is pinned at its lower bound and gradient pushes further below it
+	}
 	if (interceptIsFree ? (delta != 0.0) : (s.hessian > 0.0 &&
 		std::abs(s.gradient) >= interceptFloor * std::sqrt(s.hessian) && // else within the tolerance already
 		s.gradient * s.gradient / (2.0 * s.hessian) >= adaptiveInterceptRatio * rate * 2.0 * totalRows)) {
@@ -2989,9 +3142,9 @@ void CyclicCoordinateDescent::trackInterceptGradient(int index, double delta, do
 		if (interceptDelta != 0.0) {
 			sufficientStatisticsKnown = false;
 			updateSufficientStatistics(interceptDelta, interceptIndex);
+			++s.extraSteps;
 		}
 		s.gradient = 0.0;
-		++s.extraSteps;
 	}
 }
 
@@ -3077,7 +3230,7 @@ void CyclicCoordinateDescent::computeXBeta(void) {
 }
 
 void CyclicCoordinateDescent::updateXBeta(double delta, int index) {
-	// Update beta
+	// Update beta (called directly by setBeta() during profiling, so no lower-bound clamp here)
 	double realDelta = static_cast<double>(delta);
 	hBeta[index] += delta;
 
@@ -3086,7 +3239,17 @@ void CyclicCoordinateDescent::updateXBeta(double delta, int index) {
 }
 
 void CyclicCoordinateDescent::updateSufficientStatistics(double delta, int index) {
-	updateXBeta(delta, index);
+	// Optimization step: clamp 1-ulp rounding below a finite lower bound before computing realDelta
+	const double oldBeta = hBeta[index];
+	double realDelta = delta;
+	hBeta[index] += delta;
+	if (!lowerBound.empty() && std::isfinite(lowerBound[index]) && hBeta[index] < lowerBound[index]) {
+		hBeta[index] = lowerBound[index];
+		realDelta = hBeta[index] - oldBeta;
+	}
+	if (realDelta != 0.0) {
+		modelSpecifics.updateXBeta(realDelta, index, useCrossValidation);
+	}
 	sufficientStatisticsKnown = true;
 }
 

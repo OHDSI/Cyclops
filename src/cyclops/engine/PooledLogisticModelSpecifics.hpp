@@ -1304,9 +1304,10 @@ public:
 
     // The duality-gap certificate of L1 logistic regression (LogisticSecondOrder.hpp) over the person-interval rows:
     // theta_r = s w_r (y_r - q_r), q_r = sigma(eta_r + c) + shift, and X_j'theta = sum_i x_ij sum_r theta_r tau_s(j)(t_r)
-    bool dualObjective(const std::vector<int>& F, const std::vector<double>& lambda, const std::vector<double>& beta,
-                       int intercept, double* dual) {
-        if (!supportsSecondOrder() || lambda.size() != F.size() || beta.size() != F.size()) return false;
+    bool dualObjective(const std::vector<int>& F, const std::vector<double>& lambda, const std::vector<double>& lowerBound,
+                       const std::vector<double>& beta, int intercept, double* dual) {
+        if (!supportsSecondOrder() || lambda.size() != F.size() || beta.size() != F.size() ||
+            (!lowerBound.empty() && lowerBound.size() != F.size())) return false;
         double weightSum = 0.0, positive = 0.0;
         bool finite = true;
         forEachRow(nullptr, [&](size_t i, size_t r, int t, double w, bool y) {
@@ -1370,17 +1371,22 @@ public:
         }
         const double shift = (intercept >= 0) ? residual(c, nullptr) / weightSum : 0.0;
         if (!std::isfinite(shift)) return false;
+        auto addCompensated = [](double& sum, double& comp, double term) {
+            const double next = sum + term;
+            comp += (std::abs(sum) >= std::abs(term)) ? (sum - next) + term : (term - next) + sum;
+            sum = next;
+        };
         // a_r = w_r (y_r - q_r), summed by subject and slot (with parents by parent and slot, mP, and slot 0 by
         // subject, m0: a parent entry stands for its parent's subjects); theta'eta
         std::vector<double> m(parents ? 0 : K * S, 0.0), mP(P * S, 0.0), m0(parents ? K : 0, 0.0);
-        double thetaEta = 0.0;
+        double thetaEta = 0.0, thetaEtaComp = 0.0;
         bool feasible = true;
         forEachRow(nullptr, [&](size_t i, size_t r, int t, double w, bool y) {
             const double e = eta(i, r, t);
             const double q = sigma(e + c) + shift;
             feasible = feasible && q >= 0.0 && q <= 1.0;
             const double a = w * ((y ? 1.0 : 0.0) - q);
-            thetaEta += a * e;
+            addCompensated(thetaEta, thetaEtaComp, a * e);
             if (parents) {
                 m0[i] += a;
                 double* mp = &mP[parentIndex(i) * S];
@@ -1390,7 +1396,12 @@ public:
             for (int s = 0; s < S; ++s) m[i * S + s] += a * tau(t, s);
         });
         if (!feasible) return false;
-        double scale = 1.0, thetaO = thetaEta;
+        thetaEta += thetaEtaComp;
+        double sActive = 1.0, sInactive = 1.0;
+        auto boundOf = [&](size_t p) {
+            return lowerBound.empty() ? -std::numeric_limits<double>::infinity() : lowerBound[p];
+        };
+        std::vector<double> dots(F.size());
         for (size_t p = 0; p < F.size(); ++p) {
             const int s = slotOf[F[p]];
             double dot = 0.0;
@@ -1400,24 +1411,49 @@ public:
                 dot += static_cast<double>(it.value()) * sum;
             }
             if (!std::isfinite(dot)) return false;
-            if (lambda[p] > 0.0 && std::abs(dot) > 0.0) scale = std::min(scale, lambda[p] / std::abs(dot));
-            thetaO -= beta[p] * dot;
+            dots[p] = dot;
+            const double lb = boundOf(p);
+            sActive = Base::dualScaleLimit(sActive, dot, lambda[p], lb);
+            sInactive = Base::dualScaleLimit(sInactive, dot, lambda[p],
+                (std::isfinite(lb) && beta[p] > lb) ? -std::numeric_limits<double>::infinity() : lb);
         }
-        thetaO *= scale;
-        double value = 0.0, compensation = 0.0;
-        forEachRow(nullptr, [&](size_t i, size_t r, int t, double w, bool y) {
-            const double yr = y ? 1.0 : 0.0;
-            const double q = sigma(eta(i, r, t) + c) + shift;
-            const double u = yr - scale * (yr - q);
-            feasible = feasible && u >= 0.0 && u <= 1.0;
-            const double term = -w * ((u > 0.0 ? u * std::log(u) : 0.0) + (u < 1.0 ? (1.0 - u) * std::log(1.0 - u) : 0.0));
-            const double next = value + term;
-            compensation += (std::abs(value) >= std::abs(term)) ? (value - next) + term : (term - next) + value;
-            value = next;
-        });
-        if (!feasible) return false;
-        *dual = value + compensation - thetaO;
-        return std::isfinite(*dual);
+        auto evaluateAt = [&](double scale, double* out) {
+            double value = 0.0, compensation = 0.0;
+            bool okRows = true;
+            forEachRow(nullptr, [&](size_t i, size_t r, int t, double w, bool y) {
+                const double yr = y ? 1.0 : 0.0;
+                const double q = sigma(eta(i, r, t) + c) + shift;
+                const double u = yr - scale * (yr - q);
+                okRows = okRows && u >= 0.0 && u <= 1.0;
+                const double term = -w * ((u > 0.0 ? u * std::log(u) : 0.0) + (u < 1.0 ? (1.0 - u) * std::log(1.0 - u) : 0.0));
+                addCompensated(value, compensation, term);
+            });
+            if (!okRows) return false;
+            addCompensated(value, compensation, -scale * thetaEta);
+            for (size_t p = 0; p < F.size(); ++p) {
+                addCompensated(value, compensation,
+                    Base::dualCoordinateTerm(beta[p], scale * dots[p], lambda[p], boundOf(p)));
+            }
+            *out = value + compensation;
+            return std::isfinite(*out);
+        };
+        double best = -std::numeric_limits<double>::infinity();
+        bool ok = false;
+        double candidate = NAN;
+        if (evaluateAt(sActive, &candidate)) {
+            best = candidate;
+            ok = true;
+        }
+        if (sInactive < sActive) {
+            const double sNudged = std::nextafter(sInactive, 0.0); // 1-ULP guard for extreme negative bounds
+            if (evaluateAt(sNudged, &candidate)) {
+                if (!ok || candidate > best) best = candidate;
+                ok = true;
+            }
+        }
+        if (!ok) return false;
+        *dual = best;
+        return true;
     }
 
 private:
