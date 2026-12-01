@@ -575,7 +575,9 @@ test_that("prox-Newton near-null rays do not 2-cycle on near-duplicate tail colu
     xTail[1:4] <- 1
     cd <- sparseLogisticData(cbind(xTail, x1, x2, x3), y)
     prior <- createPrior("laplace", variance = 5.0, exclude = c(0, 1))
-    start <- c(0, -21, 0, 0, 0)
+    # Start with only x1 active (x2 = 0) so Round 0 seats a full-rank FaceFactor, then x2 enters via
+    # addRankRevealing into D and exercises solveWithDependent's resolveNullSpace + basisSolve path
+    start <- c(-0.2, -21, 2.5, 0, 0)
     fixed <- c(FALSE, TRUE, FALSE, FALSE, FALSE)
 
     newt <- fitCyclopsModel(cd, prior = prior, startingCoefficients = start, fixedCoefficients = fixed,
@@ -679,4 +681,53 @@ test_that("prox-Newton near-null rays do not 2-cycle on near-duplicate tail colu
     expect_lt(newt4$convergence$faceRounds, 80)
     expect_equal(newt4$convergence$fallbacks, 0)
     expect_lte(objective(newt4) - objective(ccd4), 1e-6 + 1e-9 * abs(objective(ccd4)))
+
+    # 5) High rank deficiency (d = 35 > maxDependent = 32) exercising the 1D memory-bounded fallback:
+    # 5a) 35 copies of x1 + 1 near-duplicate tail column x2 (same-sign start -> positive curvature in 1D fallback)
+    # 5b) 36 exact copies of x1 with opposite-sign start (-> true null ray in 1D fallback)
+    kDup <- 35L
+    X5a <- cbind(xTail, matrix(rep(x1, kDup), n, kDup), x2, x3)
+    cd5a <- sparseLogisticData(X5a, y)
+    prior5a <- createPrior("laplace", variance = 5.0, exclude = c(0, 1))
+    start5a <- c(0, -21, rep(0.08, kDup), 0.08, 0)
+    fixed5a <- c(FALSE, TRUE, rep(FALSE, kDup + 2L))
+    newt5a <- fitCyclopsModel(cd5a, prior = prior5a, startingCoefficients = start5a, fixedCoefficients = fixed5a,
+                              forceNewObject = TRUE, warnings = FALSE,
+                              control = createControl(algorithm = "newton", convergenceType = "gap",
+                                                      tolerance = 1e-8, maxIterations = 30,
+                                                      mergeDuplicates = FALSE, noiseLevel = "silent"))
+    ccd5a <- fitCyclopsModel(cd5a, prior = prior5a, startingCoefficients = start5a, fixedCoefficients = fixed5a,
+                             forceNewObject = TRUE, warnings = FALSE,
+                             control = createControl(algorithm = "ccd", convergenceType = "kkt",
+                                                     tolerance = 1e-8, maxIterations = 50000,
+                                                     mergeDuplicates = FALSE, noiseLevel = "silent"))
+    expect_equal(newt5a$return_flag, "SUCCESS")
+    expect_gt(newt5a$convergence$rankDeficientFaceRounds, 0)
+    expect_equal(newt5a$convergence$fallbacks, 0)
+    expect_lte(objective(newt5a) - objective(ccd5a), 1e-6 + 1e-9 * abs(objective(ccd5a)))
+
+    # Large-scale exact copies with opposite-sign start and small net sum (+0.9): inner CD moves by
+    # O(lambda / H_aa) ~ 1e-6 per sweep, so both signs reach the face solve and exercise the 1D true-null ray
+    u5b <- 100 * x1
+    X5b <- cbind(matrix(rep(u5b, kDup + 1L), n, kDup + 1L), x3)
+    nz5b <- which(X5b != 0, arr.ind = TRUE)
+    cov5b <- data.frame(rowId = nz5b[, 1], covariateId = nz5b[, 2], covariateValue = X5b[nz5b])
+    cov5b <- cov5b[order(cov5b$covariateId, cov5b$rowId), ]
+    cd5b <- convertToCyclopsData(data.frame(rowId = seq_len(n), y = y), cov5b,
+                                 modelType = "lr", addIntercept = TRUE, quiet = TRUE)
+    prior5b <- createPrior("laplace", variance = 5.0, exclude = 0)
+    start5b <- c(-0.2, rep(0.05, 18L), rep(-0.049, kDup + 1L - 18L), 0)
+    newt5b <- fitCyclopsModel(cd5b, prior = prior5b, startingCoefficients = start5b,
+                              forceNewObject = TRUE, warnings = FALSE,
+                              control = createControl(algorithm = "newton", convergenceType = "gap",
+                                                      tolerance = 1e-8, maxIterations = 30,
+                                                      mergeDuplicates = FALSE, noiseLevel = "silent"))
+    ccd5b <- fitCyclopsModel(cd5b, prior = prior5b, forceNewObject = TRUE, warnings = FALSE,
+                             control = createControl(algorithm = "ccd", convergenceType = "kkt",
+                                                     tolerance = 1e-8, maxIterations = 50000,
+                                                     mergeDuplicates = FALSE, noiseLevel = "silent"))
+    expect_equal(newt5b$return_flag, "SUCCESS")
+    expect_gt(newt5b$convergence$rankDeficientFaceRounds, 0)
+    expect_equal(newt5b$convergence$fallbacks, 0)
+    expect_lte(objective(newt5b) - objective(ccd5b), 1e-5 + 1e-8 * abs(objective(ccd5b)))
 })
