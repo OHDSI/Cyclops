@@ -1,6 +1,6 @@
 library("testthat")
 
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 simulateElasticNet <- function(modelType, n = 1000, p = 60, seed = 123) {
     set.seed(seed)

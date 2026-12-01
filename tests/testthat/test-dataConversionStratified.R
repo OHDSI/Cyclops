@@ -4,7 +4,7 @@ library("gnm")
 library("Andromeda")
 
 context("test-dataConversionStratified.R")
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 test_that("Test clr", {
 

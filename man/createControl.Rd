@@ -67,14 +67,13 @@ when the fit resolves to \code{"gap"} through \code{algorithm}}
 \code{"newton"}. \code{"gap"} stops when a certified bound on the distance to the
 optimum of the log posterior is below \code{tolerance}; it needs a model with
 second-order kernels (so far \code{"cox"}, \code{"cox_counting"}, \code{"cpr"}, \code{"sccs"},
-\code{"clr"}, \code{"lr"} and \code{"plr"} with the logit link, in double precision on the CPU) and normal, Laplace or no priors; with Laplace priors the stop is an
-estimate rather than a certified bound. For logistic regression, coordinate descent
-under \code{"gap"} (\code{"ccd"}, and \code{"auto"} with a prior that has no L1 part)
+\code{"clr"}, \code{"lr"} and \code{"plr"} with the logit link, in double precision on the CPU) and normal, Laplace, elastic-net or no priors (Laplace logistic fits are certified by the duality gap and fits with a normal part on every free coefficient by the strong-convexity bound; other L1 fits stop on an estimate rather than a certified bound). For logistic regression, coordinate descent
+under \code{"gap"} (\code{"ccd"}, \code{"auto"} with a prior that has no L1 part, and \code{"auto"} with lower bounds)
 runs as under \code{"kkt"} with \code{fitter = "super"}, and its \code{"kkt"} stop
 (1e-4; 3e-3 in cross-validation folds of \code{"auto"}) triggers the certificate. When \code{"gap"} comes from the defaults of \code{"auto"}, certifying
-past that stop may cost a tenth of the fit's work (or about a millisecond); beyond
+past that stop may cost a tenth of the fit's work (or about a millisecond) when unbounded; beyond
 it the fit stops there, as coordinate descent does, with
-\code{fit$convergence$certificate = "none"} and the bound it has}
+\code{fit$convergence$certificate = "none"} and the bound it has (cross-validation folds of \code{"auto"} stop at the \code{"kkt"} test without certifying, while bounded final fits with a duality-gap or strong-convexity certificate continue until certified)}
 
 \item{cvType}{String: name of cross validation search.
 Option \code{"auto"} selects an auto-search following BBR.

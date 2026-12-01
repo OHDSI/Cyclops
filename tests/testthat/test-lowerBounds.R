@@ -1,7 +1,7 @@
 library("testthat")
 library("survival")
 
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 # Logistic data whose unconstrained L1 fit has negative coefficients
 simulateBounded <- function(n = 500, p = 12, seed = 2) {
@@ -486,6 +486,93 @@ test_that("separated unpenalized covariates, strong-convexity R, weak normal, pl
     expect_equal(fitLs$return_flag, "SUCCESS")
     expect_true(all(coef(fitLs) >= 0))
     expect_equal(unname(coef(fitLs)[1]), 0)
+})
+
+test_that("bounded Laplace and strong-convexity fits certify under default control beyond the 1e6 work floor", {
+    # Matches the scale (> 1e6 entries read per certification decade) where the default 10% budget
+    # previously left bounded Laplace fits uncertified after 1 dual check (issue #133).
+    set.seed(1)
+    n <- 3000
+    p <- 60
+    subjects <- data.frame(rowId = 1:n, entry = 1, exit = sample(1:5, n, TRUE))
+    x <- matrix(rbinom(n * p, 1, 0.3), n, p)
+    subjects$y <- rbinom(n, 1, plogis(-1 + drop(x[, 1:6] %*% c(-1, 0.8, -0.7, 0.6, -0.5, 0.5))))
+    nz <- which(x != 0, arr.ind = TRUE)
+    covs <- data.frame(rowId = nz[, 1], covariateId = nz[, 2], covariateValue = 1)
+    plr <- convertToCyclopsData(subjects, covs, modelType = "plr", quiet = TRUE)
+
+    fitPlr <- function(lowerBound, ...) {
+        fitCyclopsModel(plr, forceNewObject = TRUE, warnings = FALSE,
+                        prior = createPrior("laplace", variance = 0.5, lowerBound = lowerBound),
+                        control = createControl(noiseLevel = "silent", ...))
+    }
+
+    # Active lower bound (0) on plr under default control certifies by duality gap
+    f0 <- fitPlr(0)
+    expect_equal(f0$return_flag, "SUCCESS")
+    expect_equal(f0$algorithm, "ccd")
+    expect_equal(f0$convergence$certificate, "dual")
+    expect_true(f0$convergence$certified)
+    expect_lte(f0$convergence$gapEstimate, f0$convergence$tauEff)
+    expect_gte(f0$convergence$gapEstimate, 0)
+    expect_true(all(coef(f0)[-1] >= 0))
+    expect_true(sum(coef(f0)[-1] == 0) >= 10)
+
+    # Inactive bound (-10 on covariate 1) also certifies and agrees with the unconstrained fit
+    fFree <- fitPlr(NULL)
+    fInactive <- fitPlr(c(-Inf, -10, rep(-Inf, p - 1)))
+    expect_equal(fInactive$return_flag, "SUCCESS")
+    expect_equal(fInactive$convergence$certificate, "dual")
+    expect_true(fInactive$convergence$certified)
+    expect_lte(fInactive$convergence$gapEstimate, fInactive$convergence$tauEff)
+    expect_equal(coef(fInactive), coef(fFree), tolerance = 1e-4)
+
+    # Plain lr on expanded rows: default control certifies bounded Laplace ("dual") and bounded
+    # normal with forceIntercept ("R"), while bounded elastic-net with a free intercept stops uncertified
+    long <- convertToLongOutcome(subjects)
+    person <- long$rowId
+    long$rowId <- seq_len(nrow(long))
+    xLong <- x[person, , drop = FALSE]
+    nzLong <- which(xLong != 0, arr.ind = TRUE)
+    lr <- convertToCyclopsData(long[, c("rowId", "y")],
+                               data.frame(rowId = nzLong[, 1], covariateId = nzLong[, 2], covariateValue = 1),
+                               modelType = "lr", quiet = TRUE)
+
+    fLr <- fitCyclopsModel(lr, forceNewObject = TRUE, warnings = FALSE,
+                           prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                           control = createControl(noiseLevel = "silent"))
+    expect_equal(fLr$return_flag, "SUCCESS")
+    expect_equal(fLr$convergence$certificate, "dual")
+    expect_true(fLr$convergence$certified)
+    expect_lte(fLr$convergence$gapEstimate, fLr$convergence$tauEff)
+    expect_equal(coef(fLr), coef(f0), tolerance = 1e-4)
+
+    fLrR <- fitCyclopsModel(lr, forceNewObject = TRUE, warnings = FALSE,
+                            prior = createPrior("normal", variance = 1, forceIntercept = TRUE, lowerBound = 0),
+                            control = createControl(noiseLevel = "silent"))
+    expect_equal(fLrR$return_flag, "SUCCESS")
+    expect_equal(fLrR$convergence$certificate, "R")
+    expect_true(fLrR$convergence$certified)
+    expect_lte(fLrR$convergence$gapEstimate, fLrR$convergence$tauEff)
+    expect_true(all(coef(fLrR)[-1] >= 0))
+
+    fLrEn <- fitCyclopsModel(lr, forceNewObject = TRUE, warnings = FALSE,
+                             prior = createPrior("elasticnet", variance = 0.5, laplaceFraction = 0.5, lowerBound = 0),
+                             control = createControl(noiseLevel = "silent"))
+    expect_equal(fLrEn$return_flag, "SUCCESS")
+    expect_equal(fLrEn$convergence$certificate, "none")
+    expect_false(fLrEn$convergence$certified)
+    expect_true(all(coef(fLrEn)[-1] >= 0))
+
+    # Cross-validation under default control certifies the final bounded Laplace fit
+    fCv <- fitCyclopsModel(plr, forceNewObject = TRUE, warnings = FALSE,
+                           prior = createPrior("laplace", exclude = 0, useCrossValidation = TRUE, lowerBound = 0),
+                           control = createControl(noiseLevel = "silent", cvType = "auto",
+                                                   fold = 3, cvRepetitions = 1, seed = 1))
+    expect_equal(fCv$return_flag, "SUCCESS")
+    expect_equal(fCv$convergence$certificate, "dual")
+    expect_true(fCv$convergence$certified)
+    expect_true(all(coef(fCv)[-1] >= 0))
 })
 
 test_that("lower bounds are validated", {

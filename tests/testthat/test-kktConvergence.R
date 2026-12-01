@@ -1,6 +1,6 @@
 library("testthat")
 
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 test_that("kkt convergence and active-set cycling find the tight optimum", {
     set.seed(123)

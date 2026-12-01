@@ -108,16 +108,18 @@ struct CyclicCoordinateDescent::NewtonContext {
 };
 
 // At a stop on the gap estimate of an eligible fit: 1 when the duality gap certifies it (<= tau_eff), 0 when the fit
-// continues, -1 when it stops uncertified as without the certificate: no dual point (the engine's conditions), or a
-// gap within the rounding level of its computation (dualFloor), which a smaller tau_eff cannot certify (at the optimum
-// rounding leaves an active |X_j' theta| a little above lambda_j: about 40 eps |f| on a simulated design)
+// continues, -1 when it stops uncertified as without the certificate: no dual point (the engine's conditions), a
+// negative gap beyond the rounding floor (weak duality violated: do not certify), or a gap within the rounding level
+// of its computation (dualFloor), which a smaller tau_eff cannot certify (at the optimum rounding leaves an active
+// |X_j' theta| a little above lambda_j: about 40 eps |f| on a simulated design)
 int CyclicCoordinateDescent::dualStop(NewtonContext& context) {
 	double gap = NAN;
 	if (!dualGap(context, &gap)) {
 		convergenceReport.dualGap = NAN;
 		return -1;
 	}
-	if (gap <= context.tauEff) {
+	if (gap < -context.dualFloor) return -1;
+	if (std::abs(gap) <= context.tauEff) {
 		context.dualCertified = true;
 		return 1;
 	}
@@ -2027,10 +2029,14 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				const double decadeCycles = (kktStops == 1) ? 0.25 * totalCycles : totalCycles - cyclesAtKktStop;
 				cyclesAtKktStop = totalCycles;
 				// "gap" from the defaults of "auto": certifying past the kkt stop may cost a tenth of the fit's work, or about
-				// a millisecond's (1e6 entries read) whatever the fit cost; beyond that the kkt stop ends the fit, as under "kkt"
+				// a millisecond's (1e6 entries read) whatever the fit cost; beyond that the kkt stop ends the fit, as under "kkt".
+				// Bounded fits with a one-pass certificate (duality gap or R) have no Newton fallback, so they are exempt when
+				// the budget is positive (cross-validation search folds keep certificationBudget == 0 and stop at the kkt test)
 				auto affordable = [&](double extraCycles) {
-					return !gapFromDefaults || (certificationBudget > 0.0 &&
-						extraCycles * sweepWork <= std::max(certificationBudget * totalCycles * sweepWork, 1e6));
+					if (!gapFromDefaults) return true;
+					if (!(certificationBudget > 0.0)) return false;
+					if (context.bounded && (context.dualEligible || context.allStrong)) return true;
+					return extraCycles * sweepWork <= std::max(certificationBudget * totalCycles * sweepWork, 1e6);
 				};
 				const bool onePass = context.dualEligible || context.allStrong;
 				// (an uncertified stop reports the estimate in hand: NaN rather than an infinite rate projection)
