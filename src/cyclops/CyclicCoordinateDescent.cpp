@@ -25,6 +25,7 @@
 #include "CyclicCoordinateDescent.h"
 #include "NewtonSolver.h"
 #include "Iterators.h"
+#include "PieceIterator.h"
 #include "Timing.h"
 
 #include "priors/CovariatePrior.h"
@@ -50,15 +51,18 @@ double columnFirstOverSecondMoment(const CompressedDataMatrix<RealType>& X, int 
 }
 
 // pooled logistic regression: the stored entries and the moment ratio of column j on the expanded person-interval
-// rows, as logistic regression on those rows counts them (x_ij tau_s(t_r) in row r of subject i)
-// (b: its time-basis column, -1 for none)
+// rows, as logistic regression on those rows counts them (x_ij tau_s(t_r) in row r of subject i), and the subjects
+// of its entries (b: its time-basis column, -1 for none; parents: those of a parent column's entries, else nullptr)
 template <typename RealType>
-void pooledColumnMoments(const ModelData<RealType>& data, int j, int b, double* rows, double* ratio) {
+void pooledColumnMoments(const ModelData<RealType>& data, int j, int b, const PooledRows* parents, double* rows,
+                         double* ratio, double* pieces) {
 	const PooledRows& p = data.getPooledRows();
 	const auto& X = data.getX();
 	const FormatType format = X.getFormatType(j);
 	double count = 0.0, s1 = 0.0, s2 = 0.0;
-	for (GenericIterator<RealType> it(X, j); it; ++it) {
+	*pieces = 0.0;
+	for (PieceIterator<RealType> it(X, j, parents); it; ++it) {
+		*pieces += 1.0;
 		const size_t i = it.index();
 		const double x = static_cast<double>(it.value());
 		for (size_t r = p.rowStart[i]; r < p.rowStart[i + 1]; ++r) {
@@ -1057,10 +1061,18 @@ void CyclicCoordinateDescent::findAliasGroups() {
 	// plr: the time-basis column each column multiplies (0: none); equal columns of X with different ones differ on the
 	// person-interval rows
 	std::vector<int> slot(J, 0);
+	// plr with parents: a parent column's entry stands for its parent's subjects, so a parent column and a subject
+	// column that are equal on the subjects are duplicates: parent columns are compared on those subjects
+	const PooledRows* parentRows = nullptr;
+	std::vector<char> parentColumn;
 	if (model == ModelType::POOLED_LOGISTIC) {
 		auto slots = [&](const auto& data) {
 			for (const auto& column : data.getPooledRows().timeColumns) {
 				slot[data.getColumnIndex(column.first)] = column.second + 1;
+			}
+			if (data.getPooledRows().hasParents()) {
+				parentRows = &data.getPooledRows();
+				parentColumn = data.pooledParentColumns();
 			}
 		};
 		if (const auto* data64 = dynamic_cast<const ModelData<double>*>(&hXI)) {
@@ -1072,13 +1084,33 @@ void CyclicCoordinateDescent::findAliasGroups() {
 
 	// Hash each column's (format, rows, values) on the rows in use, but only columns that share their format, number of
 	// entries and first and last rows with another (a duplicate must); equal hashes are compared entry by entry
+	auto parentsOf = [&](int j) { return (parentRows && parentColumn[j]) ? parentRows : nullptr; };
 	auto hashColumns = [&](const auto& X, std::vector<uint64_t>& hashes) {
+		using Real = typename std::decay<decltype(*X.getDataVector(0))>::type;
 		hashes.assign(J, 0);
 		typedef std::tuple<int, size_t, int, int> Shape;
 		auto shape = [&](int j) {
 			const FormatType format = X.getFormatType(j);
 			if (format == DENSE || format == INTERCEPT) {
 				return std::make_tuple(static_cast<int>(format), rowsInUse, -1, -1);
+			}
+			if (parentsOf(j)) { // on the subjects of its entries (in use)
+				size_t n = 0;
+				int first = -1, last = -1;
+				if (!masked) { // from its stored entries: each stands for its parent's subjects
+					const size_t count = X.getNumberOfEntries(j);
+					const int* rows = X.getCompressedColumnVector(j);
+					for (size_t e = 0; e < count; ++e) n += parentRows->parentEnd(rows[e]) - rows[e];
+					return std::make_tuple(static_cast<int>(format), n, count ? rows[0] : -1,
+					                       count ? static_cast<int>(parentRows->parentEnd(rows[count - 1])) - 1 : -1);
+				}
+				for (PieceIterator<Real> it(X, j, parentsOf(j)); it; ++it) {
+					if (used(it.index())) {
+						if (n++ == 0) first = it.index();
+						last = it.index();
+					}
+				}
+				return std::make_tuple(static_cast<int>(format), n, first, last);
 			}
 			const size_t count = X.getNumberOfEntries(j);
 			const int* rows = X.getCompressedColumnVector(j);
@@ -1095,14 +1127,15 @@ void CyclicCoordinateDescent::findAliasGroups() {
 			}
 			return std::make_tuple(static_cast<int>(format), n, first, last);
 		};
-		std::vector<std::pair<Shape, int>> shapes(J); // sorted, not a map: no allocation per column
+		// sorted, not a map: no allocation per column; by time-basis column too (duplicates share it)
+		std::vector<std::pair<std::pair<int, Shape>, int>> shapes(J);
 		for (int j = 0; j < J; ++j) {
-			shapes[j] = std::make_pair(shape(j), j);
+			shapes[j] = std::make_pair(std::make_pair(slot[j], shape(j)), j);
 		}
 		std::sort(shapes.begin(), shapes.end());
 		std::vector<char> shared(J, 0);
 		for (int a = 0; a + 1 < J; ++a) { // a column without entries on the rows in use is no one's duplicate
-			if (std::get<0>(shapes[a]) == std::get<0>(shapes[a + 1]) && std::get<1>(shapes[a].first) > 0) {
+			if (shapes[a].first == shapes[a + 1].first && std::get<1>(shapes[a].first.second) > 0) {
 				shared[shapes[a].second] = shared[shapes[a + 1].second] = 1;
 			}
 		}
@@ -1116,6 +1149,23 @@ void CyclicCoordinateDescent::findAliasGroups() {
 			const FormatType format = X.getFormatType(j);
 			uint64_t h = 1469598103934665603ULL ^ static_cast<uint64_t>(format);
 			auto mix = [&h](uint64_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ULL; h ^= h >> 29; };
+			auto mixValue = [&mix](double value) {
+				uint64_t bits;
+				std::memcpy(&bits, &value, sizeof(bits));
+				mix(bits);
+			};
+			if (parentsOf(j)) { // sparse or indicator: the same two passes on the subjects of its entries
+				for (PieceIterator<Real> it(X, j, parentsOf(j)); it; ++it) {
+					if (used(it.index())) mix(static_cast<uint64_t>(it.index()));
+				}
+				if (format == SPARSE) {
+					for (PieceIterator<Real> it(X, j, parentsOf(j)); it; ++it) {
+						if (used(it.index())) mixValue(static_cast<double>(it.value()));
+					}
+				}
+				hashes[j] = h | (1ULL << 63);
+				continue;
+			}
 			if (format == SPARSE || format == INDICATOR) {
 				const int* rows = X.getCompressedColumnVector(j);
 				const size_t count = X.getNumberOfEntries(j);
@@ -1129,10 +1179,7 @@ void CyclicCoordinateDescent::findAliasGroups() {
 				const int* valueRows = (format == SPARSE) ? X.getCompressedColumnVector(j) : nullptr;
 				for (size_t e = 0; e < count; ++e) {
 					if (!used(valueRows ? valueRows[e] : static_cast<int>(e))) continue;
-					const double value = static_cast<double>(values[e]);
-					uint64_t bits;
-					std::memcpy(&bits, &value, sizeof(bits));
-					mix(bits);
+					mixValue(static_cast<double>(values[e]));
 				}
 			}
 			hashes[j] = h | (1ULL << 63); // the top bit marks a hashed column, apart from the unique tags above
@@ -1140,8 +1187,8 @@ void CyclicCoordinateDescent::findAliasGroups() {
 	};
 	auto same = [&](const auto& X, int a, int b) {
 		using Real = typename std::decay<decltype(*X.getDataVector(a))>::type;
-		GenericIterator<Real> i(X, a), k(X, b);
-		auto skip = [&](GenericIterator<Real>& it) { while (it && !used(it.index())) ++it; };
+		PieceIterator<Real> i(X, a, parentsOf(a)), k(X, b, parentsOf(b));
+		auto skip = [&](PieceIterator<Real>& it) { while (it && !used(it.index())) ++it; };
 		for (skip(i), skip(k); i && k; ++i, ++k, skip(i), skip(k)) {
 			if (i.index() != k.index() || i.value() != k.value()) {
 				return false;
@@ -1744,7 +1791,7 @@ void CyclicCoordinateDescent::findMode(
 		const int mode = std::atoi(shadow);
 		if (mode > 0 && algorithmType != AlgorithmType::MM && !usingGPU && !usingCUDA && !syncCV &&
 				!(threads > 1 && modelSpecifics.supportsConcurrentGradients()) &&
-				modelSpecifics.supportsSecondOrder()) {
+				modelSpecifics.supportsSecondOrder() && !hXI.getPooledRows().hasParents()) {
 			shadowMode = mode;
 		}
 	}
@@ -2668,22 +2715,28 @@ void CyclicCoordinateDescent::setUpColumnRows() {
 	}
 	interceptMomentRatio.resize(J);
 	columnRows.resize(J);
+	columnPieces.resize(J);
 	const auto* data64 = dynamic_cast<const ModelData<double>*>(&hXI);
 	const auto* data32 = dynamic_cast<const ModelData<float>*>(&hXI);
 	const bool pooled = hXI.getModelType() == ModelType::POOLED_LOGISTIC && (data64 || data32);
 	std::vector<int> basisColumn(pooled ? J : 0, -1); // each column's time-basis column, -1 for none
+	std::vector<char> parentColumn(pooled ? J : 0, 0);
 	if (pooled) {
 		const PooledRows& p = data64 ? data64->getPooledRows() : data32->getPooledRows();
 		for (const auto& column : p.timeColumns) {
 			basisColumn[data64 ? data64->getColumnIndex(column.first) : data32->getColumnIndex(column.first)] = column.second;
 		}
+		parentColumn = data64 ? data64->pooledParentColumns() : data32->pooledParentColumns();
 	}
 	for (int j = 0; j < J; ++j) {
 		if (pooled) {
+			const PooledRows* parents = parentColumn[j] ? &hXI.getPooledRows() : nullptr;
 			if (data64) {
-				pooledColumnMoments(*data64, j, basisColumn[j], &columnRows[j], &interceptMomentRatio[j]);
+				pooledColumnMoments(*data64, j, basisColumn[j], parents, &columnRows[j], &interceptMomentRatio[j],
+				                    &columnPieces[j]);
 			} else {
-				pooledColumnMoments(*data32, j, basisColumn[j], &columnRows[j], &interceptMomentRatio[j]);
+				pooledColumnMoments(*data32, j, basisColumn[j], parents, &columnRows[j], &interceptMomentRatio[j],
+				                    &columnPieces[j]);
 			}
 			continue;
 		}
@@ -2692,6 +2745,7 @@ void CyclicCoordinateDescent::setUpColumnRows() {
 		const FormatType format = hXI.getColumnType(j);
 		columnRows[j] = (format == DENSE || format == INTERCEPT) ? static_cast<double>(K) :
 			static_cast<double>(hXI.getNumberOfEntries(j));
+		columnPieces[j] = columnRows[j];
 	}
 	subjectRows.clear();
 	totalRows = static_cast<double>(K);

@@ -19,7 +19,8 @@ convertToCyclopsData(
   floatingPoint = 64,
   timeBasis = NULL,
   link = "logit",
-  fineGrayCensoring = NULL
+  fineGrayCensoring = NULL,
+  parentCovariates = NULL
 )
 
 \method{convertToCyclopsData}{data.frame}(
@@ -35,7 +36,8 @@ convertToCyclopsData(
   floatingPoint = 64,
   timeBasis = NULL,
   link = "logit",
-  fineGrayCensoring = NULL
+  fineGrayCensoring = NULL,
+  parentCovariates = NULL
 )
 
 \method{convertToCyclopsData}{tbl_dbi}(
@@ -51,7 +53,8 @@ convertToCyclopsData(
   floatingPoint = 64,
   timeBasis = NULL,
   link = "logit",
-  fineGrayCensoring = NULL
+  fineGrayCensoring = NULL,
+  parentCovariates = NULL
 )
 }
 \arguments{
@@ -98,6 +101,11 @@ This gives the weighted Fine-Gray partial likelihood without expanding rows; it 
 Cox model fitted to rows in which every competing-event row is followed by one row per
 later event time with those weights. A group with no rows in \code{fineGrayCensoring} has
 G_g = 1. Needs \code{floatingPoint = 64}.}
+
+\item{parentCovariates}{For \code{"plr"} models, an optional data frame (or \code{tbl}) with columns
+\code{parentId}, \code{covariateId} and \code{covariateValue}: covariates of the parents of the
+subjects (an outcome column \code{parentId} gives each subject's parent), stored once per parent
+instead of on each subject; see Details}
 }
 \value{
 An object of type cyclopsData
@@ -155,6 +163,19 @@ Cross-validation folds and the case weights of \code{fitCyclopsModel()} are by s
 contributions of \code{vcov(type = "robust")}; an optional outcome column \code{subjectId} (constant within a
 \code{rowId}) groups subjects further, e.g. the clones of one person: folds then never split a \code{subjectId}
 and the robust variance is clustered by it. Predictions are not yet implemented.
+
+With \code{parentCovariates}, subjects (e.g. the pieces of a person's follow-up) share a parent (the person),
+given by an outcome column \code{parentId} (numeric, constant within a \code{rowId}); the subjects of a parent
+must be consecutive in \code{rowId} order. The value of covariate \code{c} for parent \code{p} stands for every
+subject whose \code{parentId} is \code{p}: the fit is that of the same data with each parent's values copied to
+each of its subjects, in less memory. The time-basis columns and the interactions of \code{timeEffectMap} are
+stored once per parent too, so \code{timeEffectMap} can name only parent covariates (the covariates of the
+subjects enter as main effects), and the covariate ids of \code{covariates} and \code{parentCovariates} must be
+distinct. A parent may have no \code{parentCovariates}. Weights, offsets, \code{subjectId}, cross-validation
+folds, bootstrap samples and robust clusters stay per subject (by \code{subjectId}, else by \code{rowId}); give
+\code{subjectId = parentId} to keep a parent's subjects together. \code{normalize} is not available with
+\code{parentCovariates}; \code{summary()}, \code{reduce()}, \code{getUnivariableCorrelation()} and
+\code{getUnivariableSeparability()} count the stored entries, so a parent covariate once per parent.
 }
 \section{Methods (by class)}{
 \itemize{

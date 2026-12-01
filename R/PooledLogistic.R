@@ -25,11 +25,12 @@
 #'
 #' @param outcomes A data frame with one row per subject and columns \code{rowId}, \code{entry} and \code{exit}
 #'                 (the first and last intervals at risk, positive integers) and \code{y} (1 if the event is in
-#'                 interval \code{exit}), and optionally \code{weights} and \code{offset}.
+#'                 interval \code{exit}), and optionally \code{weights}, \code{offset}, \code{subjectId} and
+#'                 \code{parentId}.
 #'
 #' @return A data frame with one row per subject and interval, sorted by \code{rowId} and \code{interval}, with
-#' columns \code{rowId}, \code{interval}, \code{y} (1 in the event's interval only) and the subject's \code{weights}
-#' and \code{offset}, if given.
+#' columns \code{rowId}, \code{interval}, \code{y} (1 in the event's interval only) and the subject's \code{weights},
+#' \code{offset}, \code{subjectId} and \code{parentId}, if given.
 #'
 #' @examples
 #' outcomes <- data.frame(rowId = 1:3, entry = c(1, 1, 2), exit = c(3, 1, 4), y = c(1, 0, 0))
@@ -44,7 +45,7 @@ convertToLongOutcome <- function(outcomes) {
     long <- data.frame(rowId = outcomes$rowId[subject],
                        interval = interval,
                        y = as.numeric(outcomes$y[subject] == 1 & interval == outcomes$exit[subject]))
-    for (column in intersect(c("weights", "offset"), colnames(outcomes))) {
+    for (column in intersect(c("weights", "offset", "subjectId", "parentId"), colnames(outcomes))) {
         long[[column]] <- outcomes[[column]][subject]
     }
     long
@@ -63,10 +64,23 @@ convertToLongOutcome <- function(outcomes) {
     }
 }
 
+# With parents, the parent (its run in `parents`, the parentIds by subject) of each parentId of parentCovariates. An
+# integer column is matched with the parentIds as integers when they are, the same match without a copy of the column
+# as numbers (the parentIds are compared as numbers)
+.parentIndex <- function(parentId, parents) {
+    if (is.integer(parentId) && all(parents == round(parents) & abs(parents) <= .Machine$integer.max)) {
+        return(match(parentId, as.integer(parents)))
+    }
+    match(as.numeric(parentId), parents)
+}
+
 # convertToCyclopsData() for modelType = "plr": one row of the data per subject (rowId), with the subject's
-# person-interval rows, the time basis and the time x covariate interactions loaded beside it (PooledRows.h)
+# person-interval rows, the time basis and the time x covariate interactions loaded beside it (PooledRows.h). With
+# parentCovariates, each parent's values (and the time-basis columns and interactions) are stored once, at the
+# parent's first subject
 .convertToPooledCyclopsData <- function(outcomes, covariates, timeBasis, timeEffectMap, addIntercept,
-                                        checkRowIds, normalize, quiet, floatingPoint, link = "logit") {
+                                        checkRowIds, normalize, quiet, floatingPoint, link = "logit",
+                                        parentCovariates = NULL) {
     link <- match.arg(link, c("logit", "cloglog"))
     outcomes <- as.data.frame(outcomes)
     covariates <- as.data.frame(covariates)
@@ -120,6 +134,57 @@ convertToLongOutcome <- function(outcomes) {
         }
     }
 
+    piecesPerParent <- integer(0)
+    firstRow <- NULL # each parent's first subject
+    parentIds <- numeric(0)
+    if (!is.null(parentCovariates)) {
+        parentCovariates <- as.data.frame(parentCovariates)
+        if (!all(c("parentId", "covariateId", "covariateValue") %in% colnames(parentCovariates))) {
+            stop("parentCovariates needs columns parentId, covariateId and covariateValue", call. = FALSE)
+        }
+        if (!is.null(normalize)) {
+            stop("normalize is not available with parentCovariates", call. = FALSE)
+        }
+        if (!"parentId" %in% colnames(outcomes)) {
+            stop("parentCovariates need an outcome column parentId", call. = FALSE)
+        }
+        parentIdMessage <- "parentId must be given for every subject and be constant within a rowId"
+        if (anyNA(outcomes$parentId)) stop(parentIdMessage, call. = FALSE)
+        # (explicit rows: each row's parentId is compared with its subject's in the column's own type, so the column
+        # is not copied as numbers)
+        parentOf <- if (implicitRows) outcomes$parentId else
+            outcomes$parentId[cumsum(rowsPerSubject) - rowsPerSubject + 1]
+        if (!implicitRows && any(outcomes$parentId != rep(parentOf, rowsPerSubject))) {
+            stop(parentIdMessage, call. = FALSE)
+        }
+        runs <- rle(as.numeric(parentOf))
+        if (anyDuplicated(runs$values)) {
+            stop("The subjects (rowIds) of a parentId must be consecutive", call. = FALSE)
+        }
+        piecesPerParent <- runs$lengths
+        firstRow <- as.numeric(subjects[cumsum(runs$lengths) - runs$lengths + 1])
+        parentCovariates$covariateId <- as.numeric(parentCovariates$covariateId)
+        parentIndex <- .parentIndex(parentCovariates$parentId, runs$values) # (each value's row: firstRow[parentIndex])
+        if (anyNA(parentIndex)) {
+            if (!checkRowIds) stop("parentCovariates has parentIds that are not in outcomes", call. = FALSE)
+            if (!quiet) writeLines("Removing parent covariate values with parentIds that are not in outcomes")
+            parentCovariates <- parentCovariates[!is.na(parentIndex), , drop = FALSE]
+            parentIndex <- parentIndex[!is.na(parentIndex)]
+        }
+        if (anyNA(parentCovariates$covariateId)) {
+            stop("With parentCovariates, covariateIds cannot be NA", call. = FALSE)
+        }
+        parentIdCounts <- .distinctIdCounts(parentCovariates$covariateId) # (the loader below takes the counts)
+        parentIds <- parentIdCounts$ids
+        if (any(parentIds %in% as.numeric(unique(covariates$covariateId)))) {
+            stop("A covariateId cannot be both in covariates and in parentCovariates", call. = FALSE)
+        }
+        if (!is.null(timeEffectMap) && !all(as.numeric(as.data.frame(timeEffectMap)$covariateId) %in% parentIds)) {
+            stop("With parentCovariates, timeEffectMap can name only parent covariates: the covariates of the ",
+                 "subjects enter as main effects", call. = FALSE)
+        }
+    }
+
     basisIds <- numeric(0)
     basis <- matrix(0, 0, 0)
     if (!is.null(timeBasis)) {
@@ -141,8 +206,14 @@ convertToLongOutcome <- function(outcomes) {
         if (!quiet) writeLines("Removing covariate values with rowIds that are not in outcomes")
         covariates <- covariates[covariates$rowId %in% subjects, , drop = FALSE]
     }
+    if (!is.null(parentCovariates) && anyNA(covariates$covariateId)) {
+        stop("With parentCovariates, covariateIds cannot be NA", call. = FALSE)
+    }
     covariates <- covariates[order(covariates$covariateId, covariates$rowId), , drop = FALSE]
     covariateIds <- unique(covariates$covariateId)
+    if (!is.null(parentCovariates)) { # (the parent values join the subjects' in the loader, below)
+        covariateIds <- sort(unique(c(covariateIds, parentIds)))
+    }
 
     interactions <- NULL
     if (!is.null(timeEffectMap)) {
@@ -155,15 +226,17 @@ convertToLongOutcome <- function(outcomes) {
             stop("timeEffectMap names a covariate or a time-basis column that is not in the data", call. = FALSE)
         }
         timeEffectMap <- timeEffectMap[order(timeEffectMap$interactionId), , drop = FALSE]
-        # the covariates are sorted by covariateId: each one's values are a run (one pass, not one per interaction)
-        runs <- rle(as.numeric(covariates$covariateId))
-        last <- cumsum(runs$lengths)
-        first <- last - runs$lengths + 1
-        run <- match(as.numeric(timeEffectMap$covariateId), runs$values)
-        interactions <- lapply(seq_len(nrow(timeEffectMap)), function(m) {
-            rows <- first[run[m]]:last[run[m]]
-            list(rowId = covariates$rowId[rows], covariateValue = covariates$covariateValue[rows])
-        })
+        if (is.null(parentCovariates)) { # (with parents, the loader gives the values, below)
+            # the covariates are sorted by covariateId: each one's values are a run (one pass, not one per interaction)
+            runs <- rle(as.numeric(covariates$covariateId))
+            last <- cumsum(runs$lengths)
+            first <- last - runs$lengths + 1
+            run <- match(as.numeric(timeEffectMap$covariateId), runs$values)
+            interactions <- lapply(seq_len(nrow(timeEffectMap)), function(m) {
+                rows <- first[run[m]]:last[run[m]]
+                list(rowId = covariates$rowId[rows], covariateValue = covariates$covariateValue[rows])
+            })
+        }
     }
     allIds <- c(if (addIntercept) 0, covariateIds, basisIds, timeEffectMap$interactionId)
     if (anyDuplicated(allIds)) {
@@ -175,13 +248,34 @@ convertToLongOutcome <- function(outcomes) {
     if (addIntercept) {
         loadNewSqlCyclopsDataX(dataPtr, 0, NULL, NULL, name = "(Intercept)")
     }
-    loadNewSqlCyclopsDataMultipleX(object = dataPtr,
-                                   covariateId = covariates$covariateId,
-                                   rowId = covariates$rowId,
-                                   covariateValue = covariates$covariateValue,
-                                   name = covariateIds)
-    for (id in basisIds) { # every subject: the time basis gives the values
-        loadNewSqlCyclopsDataX(dataPtr, id, subjects, NULL, name = as.character(id))
+    if (is.null(firstRow)) {
+        loadNewSqlCyclopsDataMultipleX(object = dataPtr,
+                                       covariateId = covariates$covariateId,
+                                       rowId = covariates$rowId,
+                                       covariateValue = covariates$covariateValue,
+                                       name = covariateIds)
+    } else if (length(covariateIds) > 0) { # the subjects' values and each parent value at its parent's first subject,
+        # merged and loaded in one step (no merged columns in R: the parent values are most of the data)
+        effectIds <- unique(as.numeric(timeEffectMap$covariateId))
+        loaded <- .loadCyclopsDataParentCovariates(dataPtr, as.numeric(covariateIds), parentIds, parentIdCounts$counts,
+                                                   as.numeric(covariates$rowId), as.numeric(covariates$covariateId),
+                                                   as.numeric(covariates$covariateValue), firstRow, parentIndex,
+                                                   parentCovariates$covariateId,
+                                                   as.numeric(parentCovariates$covariateValue), effectIds)
+        rm(parentIndex, parentCovariates)
+        if (is.null(loaded$index)) {
+            stop("parentCovariates has more than one value for a parentId and covariateId", call. = FALSE)
+        }
+        if (is.null(dataPtr$coefficientNames)) { # (as loadNewSqlCyclopsDataMultipleX() names the columns)
+            dataPtr$coefficientNames <- as.character(c())
+        }
+        dataPtr$coefficientNames[loaded$index + seq_along(covariateIds)] <- as.character(covariateIds)
+        interactions <- loaded$interactions[match(as.numeric(timeEffectMap$covariateId), effectIds)]
+        rm(loaded)
+    }
+    for (id in basisIds) { # every subject (with parents, every parent): the time basis gives the values
+        loadNewSqlCyclopsDataX(dataPtr, id, if (is.null(firstRow)) subjects else firstRow, NULL,
+                               name = as.character(id))
     }
     for (m in seq_along(interactions)) { # the covariate's values: the time basis multiplies them
         loadNewSqlCyclopsDataX(dataPtr, timeEffectMap$interactionId[m], interactions[[m]]$rowId,
@@ -192,7 +286,9 @@ convertToLongOutcome <- function(outcomes) {
                                as.numeric(subjectOffset), as.vector(basis), nrow(basis),
                                bit64::as.integer64(c(basisIds, timeEffectMap$interactionId)),
                                c(seq_along(basisIds), match(timeEffectMap$timeCovariateId, basisIds)),
-                               link == "cloglog")
+                               link == "cloglog", as.integer(piecesPerParent),
+                               bit64::as.integer64(if (is.null(firstRow)) numeric(0) else
+                                   c(parentIds, basisIds, timeEffectMap$interactionId)))
     dataPtr$numberOfPooledRows <- sum(rowsPerSubject)
     dataPtr$numberOfPooledEvents <- if (implicitRows) sum(ySubject) else sum(event)
     dataPtr$pooledLink <- link

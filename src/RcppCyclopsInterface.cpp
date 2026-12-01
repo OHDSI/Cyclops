@@ -433,6 +433,8 @@ List cyclopsSecondOrder(SEXP inRcppCcdInterface, const SEXP sexpBitCovariates, c
     seconds[0] = timed([&]() { ok = model.fullGradient(F, g) && ok; });
     seconds[1] = timed([&]() { ok = model.hessianBlock(F, H) && ok; });
     seconds[2] = timed([&]() { ok = model.hessianVector(F, v, Hv) && ok; });
+    std::vector<double> diagonal; // (empty where the engine has no diagonal kernel)
+    if (!model.hessianDiagonal(F, diagonal)) diagonal.clear();
     ok = model.setDirection(F, v) && ok;
     const double trial0 = model.trialLogLikelihood(0.0);
     double trial = 0.0;
@@ -449,7 +451,7 @@ List cyclopsSecondOrder(SEXP inRcppCcdInterface, const SEXP sexpBitCovariates, c
     NumericMatrix hessian(F.size(), F.size());
     std::copy(H.begin(), H.end(), hessian.begin()); // both column-major
     return List::create(_["supported"] = ok, _["logLikelihood"] = logLikelihood,
-                        _["gradient"] = g, _["hessian"] = hessian, _["hv"] = Hv,
+                        _["gradient"] = g, _["hessian"] = hessian, _["hv"] = Hv, _["diagonal"] = diagonal,
                         _["trial0"] = trial0, _["trial"] = trial, _["committed"] = committed,
                         _["seconds"] = seconds);
 }

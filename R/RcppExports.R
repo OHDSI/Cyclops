@@ -396,8 +396,16 @@ getStartTimeVector <- function(object) {
     invisible(.Call(`_Cyclops_cyclopsLoadDataSubjectId`, x, subjectId))
 }
 
-.loadCyclopsDataPooledRows <- function(x, implicitRows, rowsPerSubject, interval, event, rowWeight, rowOffset, subjectOffset, basis, intervals, timeCovariateId, timeBasisColumn, cloglog) {
-    invisible(.Call(`_Cyclops_cyclopsLoadDataPooledRows`, x, implicitRows, rowsPerSubject, interval, event, rowWeight, rowOffset, subjectOffset, basis, intervals, timeCovariateId, timeBasisColumn, cloglog))
+.loadCyclopsDataPooledRows <- function(x, implicitRows, rowsPerSubject, interval, event, rowWeight, rowOffset, subjectOffset, basis, intervals, timeCovariateId, timeBasisColumn, cloglog, piecesPerParent, parentCovariateId) {
+    invisible(.Call(`_Cyclops_cyclopsLoadDataPooledRows`, x, implicitRows, rowsPerSubject, interval, event, rowWeight, rowOffset, subjectOffset, basis, intervals, timeCovariateId, timeBasisColumn, cloglog, piecesPerParent, parentCovariateId))
+}
+
+.distinctIdCounts <- function(x) {
+    .Call(`_Cyclops_distinctIdCounts`, x)
+}
+
+.loadCyclopsDataParentCovariates <- function(x, columnId, parentIds, parentCounts, rowId, covariateId, covariateValue, firstRow, parentIndex, parentCovariateId, parentCovariateValue, returnIds) {
+    .Call(`_Cyclops_cyclopsLoadDataParentCovariates`, x, columnId, parentIds, parentCounts, rowId, covariateId, covariateValue, firstRow, parentIndex, parentCovariateId, parentCovariateValue, returnIds)
 }
 
 .loadCyclopsDataMultipleX <- function(x, covariateId, rowId, covariateValue, checkCovariateIds, checkCovariateBounds, append, forceSparse) {

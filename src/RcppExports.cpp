@@ -1016,8 +1016,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // cyclopsLoadDataPooledRows
-void cyclopsLoadDataPooledRows(Environment x, const bool implicitRows, const std::vector<int>& rowsPerSubject, const std::vector<int>& interval, const std::vector<int>& event, const std::vector<double>& rowWeight, const std::vector<double>& rowOffset, const std::vector<double>& subjectOffset, const std::vector<double>& basis, const int intervals, const std::vector<double>& timeCovariateId, const std::vector<int>& timeBasisColumn, const bool cloglog);
-RcppExport SEXP _Cyclops_cyclopsLoadDataPooledRows(SEXP xSEXP, SEXP implicitRowsSEXP, SEXP rowsPerSubjectSEXP, SEXP intervalSEXP, SEXP eventSEXP, SEXP rowWeightSEXP, SEXP rowOffsetSEXP, SEXP subjectOffsetSEXP, SEXP basisSEXP, SEXP intervalsSEXP, SEXP timeCovariateIdSEXP, SEXP timeBasisColumnSEXP, SEXP cloglogSEXP) {
+void cyclopsLoadDataPooledRows(Environment x, const bool implicitRows, const std::vector<int>& rowsPerSubject, const std::vector<int>& interval, const std::vector<int>& event, const std::vector<double>& rowWeight, const std::vector<double>& rowOffset, const std::vector<double>& subjectOffset, const std::vector<double>& basis, const int intervals, const std::vector<double>& timeCovariateId, const std::vector<int>& timeBasisColumn, const bool cloglog, const std::vector<int>& piecesPerParent, const std::vector<double>& parentCovariateId);
+RcppExport SEXP _Cyclops_cyclopsLoadDataPooledRows(SEXP xSEXP, SEXP implicitRowsSEXP, SEXP rowsPerSubjectSEXP, SEXP intervalSEXP, SEXP eventSEXP, SEXP rowWeightSEXP, SEXP rowOffsetSEXP, SEXP subjectOffsetSEXP, SEXP basisSEXP, SEXP intervalsSEXP, SEXP timeCovariateIdSEXP, SEXP timeBasisColumnSEXP, SEXP cloglogSEXP, SEXP piecesPerParentSEXP, SEXP parentCovariateIdSEXP) {
 BEGIN_RCPP
     Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< Environment >::type x(xSEXP);
@@ -1033,8 +1033,43 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const std::vector<double>& >::type timeCovariateId(timeCovariateIdSEXP);
     Rcpp::traits::input_parameter< const std::vector<int>& >::type timeBasisColumn(timeBasisColumnSEXP);
     Rcpp::traits::input_parameter< const bool >::type cloglog(cloglogSEXP);
-    cyclopsLoadDataPooledRows(x, implicitRows, rowsPerSubject, interval, event, rowWeight, rowOffset, subjectOffset, basis, intervals, timeCovariateId, timeBasisColumn, cloglog);
+    Rcpp::traits::input_parameter< const std::vector<int>& >::type piecesPerParent(piecesPerParentSEXP);
+    Rcpp::traits::input_parameter< const std::vector<double>& >::type parentCovariateId(parentCovariateIdSEXP);
+    cyclopsLoadDataPooledRows(x, implicitRows, rowsPerSubject, interval, event, rowWeight, rowOffset, subjectOffset, basis, intervals, timeCovariateId, timeBasisColumn, cloglog, piecesPerParent, parentCovariateId);
     return R_NilValue;
+END_RCPP
+}
+// distinctIdCounts
+List distinctIdCounts(const NumericVector& x);
+RcppExport SEXP _Cyclops_distinctIdCounts(SEXP xSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const NumericVector& >::type x(xSEXP);
+    rcpp_result_gen = Rcpp::wrap(distinctIdCounts(x));
+    return rcpp_result_gen;
+END_RCPP
+}
+// cyclopsLoadDataParentCovariates
+List cyclopsLoadDataParentCovariates(Environment x, const NumericVector& columnId, const NumericVector& parentIds, const NumericVector& parentCounts, const NumericVector& rowId, const NumericVector& covariateId, const NumericVector& covariateValue, const NumericVector& firstRow, const IntegerVector& parentIndex, const NumericVector& parentCovariateId, const NumericVector& parentCovariateValue, const NumericVector& returnIds);
+RcppExport SEXP _Cyclops_cyclopsLoadDataParentCovariates(SEXP xSEXP, SEXP columnIdSEXP, SEXP parentIdsSEXP, SEXP parentCountsSEXP, SEXP rowIdSEXP, SEXP covariateIdSEXP, SEXP covariateValueSEXP, SEXP firstRowSEXP, SEXP parentIndexSEXP, SEXP parentCovariateIdSEXP, SEXP parentCovariateValueSEXP, SEXP returnIdsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Environment >::type x(xSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type columnId(columnIdSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type parentIds(parentIdsSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type parentCounts(parentCountsSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type rowId(rowIdSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type covariateId(covariateIdSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type covariateValue(covariateValueSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type firstRow(firstRowSEXP);
+    Rcpp::traits::input_parameter< const IntegerVector& >::type parentIndex(parentIndexSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type parentCovariateId(parentCovariateIdSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type parentCovariateValue(parentCovariateValueSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type returnIds(returnIdsSEXP);
+    rcpp_result_gen = Rcpp::wrap(cyclopsLoadDataParentCovariates(x, columnId, parentIds, parentCounts, rowId, covariateId, covariateValue, firstRow, parentIndex, parentCovariateId, parentCovariateValue, returnIds));
+    return rcpp_result_gen;
 END_RCPP
 }
 // cyclopsLoadDataMultipleX
@@ -1234,7 +1269,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_Cyclops_cyclopsLoadDataStartTime", (DL_FUNC) &_Cyclops_cyclopsLoadDataStartTime, 2},
     {"_Cyclops_cyclopsLoadDataFineGray", (DL_FUNC) &_Cyclops_cyclopsLoadDataFineGray, 5},
     {"_Cyclops_cyclopsLoadDataSubjectId", (DL_FUNC) &_Cyclops_cyclopsLoadDataSubjectId, 2},
-    {"_Cyclops_cyclopsLoadDataPooledRows", (DL_FUNC) &_Cyclops_cyclopsLoadDataPooledRows, 13},
+    {"_Cyclops_cyclopsLoadDataPooledRows", (DL_FUNC) &_Cyclops_cyclopsLoadDataPooledRows, 15},
+    {"_Cyclops_distinctIdCounts", (DL_FUNC) &_Cyclops_distinctIdCounts, 1},
+    {"_Cyclops_cyclopsLoadDataParentCovariates", (DL_FUNC) &_Cyclops_cyclopsLoadDataParentCovariates, 12},
     {"_Cyclops_cyclopsLoadDataMultipleX", (DL_FUNC) &_Cyclops_cyclopsLoadDataMultipleX, 8},
     {"_Cyclops_cyclopsLoadDataX", (DL_FUNC) &_Cyclops_cyclopsLoadDataX, 7},
     {"_Cyclops_cyclopsLoadDataStratTimeEffects", (DL_FUNC) &_Cyclops_cyclopsLoadDataStratTimeEffects, 5},

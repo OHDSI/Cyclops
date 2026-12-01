@@ -6,6 +6,9 @@
  */
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
+#include <unordered_map>
 
 #include "Rcpp.h"
 #include "RcppModelData.h"
@@ -655,14 +658,18 @@ void cyclopsLoadDataPooledRows(Environment x,
                                const int intervals,
                                const std::vector<double>& timeCovariateId,
                                const std::vector<int>& timeBasisColumn,
-                               const bool cloglog) {
+                               const bool cloglog,
+                               const std::vector<int>& piecesPerParent,
+                               const std::vector<double>& parentCovariateId) {
 
     using namespace bsccs;
     XPtr<AbstractModelData> data = parseEnvironmentForPtr(x);
 
     // rowsPerSubject: one per row of the data. interval (1-based): explicit, one per person-interval row;
     // implicit, the first interval of each subject. event: explicit only, one per row. basis: intervals x B,
-    // by column (an R matrix); timeCovariateId[c] is the covariate on time-basis column timeBasisColumn[c] (1-based)
+    // by column (an R matrix); timeCovariateId[c] is the covariate on time-basis column timeBasisColumn[c] (1-based).
+    // piecesPerParent: empty (no parents), or the subjects of each parent, consecutive; parentCovariateId: the
+    // columns stored once per parent, at its first subject
     const size_t subjects = data->getNumberOfRows();
     if (rowsPerSubject.size() != subjects) {
         Rcpp::stop("Rows per subject must be given for every row of the data");
@@ -720,8 +727,194 @@ void cyclopsLoadDataPooledRows(Environment x,
         if (data->getColumnIndexByName(ids[c]) < 0) Rcpp::stop("Unknown covariate on the time basis");
         pooled.timeColumns.emplace_back(ids[c], timeBasisColumn[c] - 1);
     }
+    if (!piecesPerParent.empty()) {
+        pooled.parentStart.assign(1, 0);
+        pooled.parentOf.reserve(subjects);
+        for (size_t p = 0; p < piecesPerParent.size(); ++p) {
+            if (piecesPerParent[p] < 1 || pooled.parentStart.back() + piecesPerParent[p] > subjects) {
+                Rcpp::stop("Pieces per parent must cover every subject");
+            }
+            pooled.parentStart.push_back(pooled.parentStart.back() + piecesPerParent[p]);
+            pooled.parentOf.insert(pooled.parentOf.end(), piecesPerParent[p], static_cast<int>(p));
+        }
+        if (pooled.parentStart.back() != subjects) Rcpp::stop("Pieces per parent must cover every subject");
+        const std::vector<int64_t>& parentIds = reinterpret_cast<const std::vector<int64_t>&>(parentCovariateId);
+        auto* data64 = dynamic_cast<ModelData<double>*>(data.get());
+        auto* data32 = dynamic_cast<ModelData<float>*>(data.get());
+        for (int64_t id : parentIds) {
+            const int index = data->getColumnIndexByName(id);
+            if (index < 0) Rcpp::stop("Unknown parent covariate");
+            const FormatType format = data->getColumnType(index);
+            if (format != INDICATOR && format != SPARSE) Rcpp::stop("A parent column must be sparse or indicator");
+            const int* rows = data64 ? data64->getX().getCompressedColumnVector(index) :
+                data32->getX().getCompressedColumnVector(index);
+            for (size_t e = 0; e < data->getNumberOfEntries(index); ++e) {
+                const size_t i = static_cast<size_t>(rows[e]);
+                if (pooled.parentStart[pooled.parentOf[i]] != i) {
+                    Rcpp::stop("A parent column must be stored at the first subject of its parent");
+                }
+            }
+        }
+        for (const auto& column : pooled.timeColumns) {
+            if (std::find(parentIds.begin(), parentIds.end(), column.first) == parentIds.end()) {
+                Rcpp::stop("With parents, only parent columns can be on the time basis");
+            }
+        }
+        pooled.parentColumns = parentIds;
+        // each row's subject, and of implicit rows each row's interval and outcome (the subject's y, in its last
+        // row), as explicit rows store them (PooledRows.h)
+        pooled.rowSubject.resize(rows);
+        for (size_t i = 0; i < subjects; ++i) {
+            std::fill(pooled.rowSubject.begin() + pooled.rowStart[i], pooled.rowSubject.begin() + pooled.rowStart[i + 1],
+                      static_cast<int>(i));
+        }
+        if (implicitRows) {
+            pooled.interval.resize(rows);
+            pooled.event.resize(rows);
+            for (size_t i = 0; i < subjects; ++i) {
+                const double y = data64 ? data64->getYVectorRef()[i] : static_cast<double>(data32->getYVectorRef()[i]);
+                for (size_t r = pooled.rowStart[i]; r < pooled.rowStart[i + 1]; ++r) {
+                    pooled.interval[r] = pooled.intervalOf(i, r);
+                    pooled.event[r] = pooled.eventOf(i, r, y) ? 1 : 0;
+                }
+            }
+        }
+    }
     pooled.loaded = true;
     data->getPooledRows() = std::move(pooled);
+}
+
+// The distinct values of the covariate ids x (not NA), sorted, and the number of values of each: one pass over x with a
+// hash of the distinct ids, instead of a vector of its length (plr conversion with parents)
+// [[Rcpp::export(".distinctIdCounts")]]
+List distinctIdCounts(const NumericVector& x) {
+    std::unordered_map<double, size_t> position;
+    std::vector<double> ids, counts;
+    size_t k = 0;
+    for (R_xlen_t i = 0; i < x.size(); ++i) {
+        if (i == 0 || x[i] != x[i - 1]) { // (ids come in runs: one lookup per run)
+            const auto found = position.emplace(x[i], ids.size());
+            if (found.second) {
+                ids.push_back(x[i]);
+                counts.push_back(0.0);
+            }
+            k = found.first->second;
+        }
+        counts[k] += 1.0;
+    }
+    std::vector<size_t> order(ids.size());
+    for (size_t j = 0; j < order.size(); ++j) order[j] = j;
+    std::sort(order.begin(), order.end(), [&ids](size_t a, size_t b) { return ids[a] < ids[b]; });
+    NumericVector sortedIds(ids.size()), sortedCounts(ids.size());
+    for (size_t j = 0; j < order.size(); ++j) {
+        sortedIds[j] = ids[order[j]];
+        sortedCounts[j] = counts[order[j]];
+    }
+    return List::create(_["ids"] = sortedIds, _["counts"] = sortedCounts);
+}
+
+// bit64::as.integer64() of a double, as loadNewSqlCyclopsDataMultipleX() converts its ids
+static int64_t asInteger64(const double x) {
+    return (std::isnan(x) || x < -9223372036854775808.0 || x > 9223372036854775807.0) ?
+        std::numeric_limits<int64_t>::min() : static_cast<int64_t>(x);
+}
+
+// The covariates of plr subjects with parents (convertToCyclopsData(), PooledLogistic.R): the subjects' values (rowId,
+// covariateId, covariateValue) and each parent value at its parent's first subject (firstRow[parentIndex]), sorted by
+// covariate id and row as loadNewSqlCyclopsDataMultipleX() takes them, and loaded without the merged columns in R. The
+// columns are columnId (sorted, distinct); parentCounts[j] values of column parentIds[j] come from the parents (from
+// .distinctIdCounts(): not counted again). A counting sort by column (each column's values in input order, the
+// subjects' first), then a stable sort of each column by row: the order of order(covariateId, rowId) of the combined
+// columns. Returns the first column's index and the rows and values of the columns returnIds (the time effects, for their
+// interactions); or, when a parent column has two values at a row (a parentId repeated with a covariateId), index NULL,
+// and nothing is loaded
+// [[Rcpp::export(".loadCyclopsDataParentCovariates")]]
+List cyclopsLoadDataParentCovariates(Environment x,
+        const NumericVector& columnId,
+        const NumericVector& parentIds,
+        const NumericVector& parentCounts,
+        const NumericVector& rowId,
+        const NumericVector& covariateId,
+        const NumericVector& covariateValue,
+        const NumericVector& firstRow,
+        const IntegerVector& parentIndex,
+        const NumericVector& parentCovariateId,
+        const NumericVector& parentCovariateValue,
+        const NumericVector& returnIds) {
+
+    using namespace bsccs;
+    XPtr<AbstractModelData> data = parseEnvironmentForPtr(x);
+
+    const size_t K = columnId.size();
+    std::unordered_map<double, size_t> columnOf;
+    for (size_t k = 0; k < K; ++k) columnOf.emplace(columnId[k], k);
+    auto column = [&columnOf](const double id) {
+        const auto found = columnOf.find(id);
+        if (found == columnOf.end()) Rcpp::stop("A covariate id is not among the columns");
+        return found->second;
+    };
+    std::vector<size_t> start(K + 1, 0); // each column's number of values, then its first position
+    std::vector<bool> fromParents(K, false);
+    for (R_xlen_t j = 0; j < parentIds.size(); ++j) {
+        const size_t k = column(parentIds[j]);
+        start[k + 1] += static_cast<size_t>(parentCounts[j]);
+        fromParents[k] = true;
+    }
+    for (R_xlen_t i = 0; i < covariateId.size(); ++i) ++start[column(covariateId[i]) + 1];
+    for (size_t k = 0; k < K; ++k) start[k + 1] += start[k];
+
+    const size_t n = start[K];
+    std::vector<int64_t> id(n), row(n);
+    std::vector<double> value(n);
+    std::vector<size_t> next(start.begin(), start.end() - 1);
+    auto put = [&](const size_t k, const double r, const double v) {
+        if (next[k] == start[k + 1]) Rcpp::stop("More covariate values than counted");
+        const size_t e = next[k]++;
+        id[e] = asInteger64(columnId[k]);
+        row[e] = asInteger64(r);
+        value[e] = v;
+    };
+    for (R_xlen_t i = 0; i < covariateId.size(); ++i) put(column(covariateId[i]), rowId[i], covariateValue[i]);
+    size_t parentColumn = 0;
+    for (R_xlen_t j = 0; j < parentCovariateId.size(); ++j) {
+        if (j == 0 || parentCovariateId[j] != parentCovariateId[j - 1]) parentColumn = column(parentCovariateId[j]);
+        put(parentColumn, firstRow[parentIndex[j] - 1], parentCovariateValue[j]);
+    }
+
+    bool repeated = false;
+    std::vector<std::pair<int64_t, double>> entries; // (a column's rows and values, to sort)
+    for (size_t k = 0; k < K; ++k) {
+        const auto first = row.begin() + start[k], last = row.begin() + start[k + 1];
+        if (!std::is_sorted(first, last)) {
+            entries.resize(last - first);
+            for (size_t e = 0; e < entries.size(); ++e) entries[e] = std::make_pair(first[e], value[start[k] + e]);
+            std::stable_sort(entries.begin(), entries.end(),
+                             [](const std::pair<int64_t, double>& a, const std::pair<int64_t, double>& b) {
+                                 return a.first < b.first;
+                             });
+            for (size_t e = 0; e < entries.size(); ++e) {
+                first[e] = entries[e].first;
+                value[start[k] + e] = entries[e].second;
+            }
+        }
+        if (fromParents[k] && std::adjacent_find(first, last) != last) repeated = true;
+    }
+    std::vector<std::pair<int64_t, double>>().swap(entries);
+    if (repeated) return List::create(_["index"] = R_NilValue);
+
+    const int index = data->loadMultipleX(id, row, value, false, false, false, false);
+    std::vector<int64_t>().swap(id);
+    List interactions(returnIds.size());
+    for (R_xlen_t m = 0; m < returnIds.size(); ++m) {
+        const size_t k = column(returnIds[m]);
+        NumericVector rows(start[k + 1] - start[k]), values(start[k + 1] - start[k]);
+        for (size_t e = start[k]; e < start[k + 1]; ++e) {
+            rows[e - start[k]] = static_cast<double>(row[e]);
+            values[e - start[k]] = value[e];
+        }
+        interactions[m] = List::create(_["rowId"] = rows, _["covariateValue"] = values);
+    }
+    return List::create(_["index"] = index, _["interactions"] = interactions);
 }
 
 // [[Rcpp::export(".loadCyclopsDataMultipleX")]]

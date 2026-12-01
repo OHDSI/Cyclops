@@ -17,6 +17,7 @@
 #include "CyclicCoordinateDescent.h"
 #include "Iterators.h"
 #include "ModelData.h"
+#include "PieceIterator.h"
 #include "NewtonSolver.h"
 
 namespace bsccs {
@@ -166,6 +167,18 @@ double pooledTau(const PooledRows& pooled, int t, int s) {
 	return s == 0 ? 1.0 : pooled.basis[static_cast<size_t>(t) * pooled.basisColumns + s - 1];
 }
 
+// The subjects of the entries of each of the columns F (PieceIterator): a parent column's stand for its parent's
+std::vector<const PooledRows*> pooledParents(const ModelData<double>& data, const std::vector<int>& F) {
+	std::vector<const PooledRows*> parents(F.size(), nullptr);
+	if (data.getPooledRows().hasParents()) {
+		const std::vector<char> parent = data.pooledParentColumns();
+		for (size_t i = 0; i < F.size(); ++i) {
+			if (parent[F[i]]) parents[i] = &data.getPooledRows();
+		}
+	}
+	return parents;
+}
+
 // max over rows with positive weight of sum_j a_j |x_kj|^power, columns F (plr: over the likelihood's rows)
 template <typename Positive>
 double rowMaximum(const ModelData<double>& data, const std::vector<int>& F, const std::vector<double>& a,
@@ -174,10 +187,11 @@ double rowMaximum(const ModelData<double>& data, const std::vector<int>& F, cons
 	if (!slot.empty()) { // sum_s |tau_s(t)|^power sum_{j: s(j) = s} a_j |x_kj|^power
 		const PooledRows& pooled = data.getPooledRows();
 		const int S = pooled.basisColumns + 1;
+		const std::vector<const PooledRows*> parents = pooledParents(data, F);
 		std::vector<double> sums(static_cast<size_t>(K) * S, 0.0);
 		for (size_t i = 0; i < F.size(); ++i) {
 			if (a[i] == 0.0) continue;
-			for (GenericIterator<double> it(data.getX(), F[i]); it; ++it) {
+			for (PieceIterator<double> it(data.getX(), F[i], parents[i]); it; ++it) {
 				const double x = std::abs(it.value());
 				sums[static_cast<size_t>(it.index()) * S + slot[i]] += a[i] * (power == 2 ? x * x : x);
 			}
@@ -355,13 +369,15 @@ struct SchurBound {
 // The Schur bound at the current point, over the positions bound.U of F with precision 0. False, and no certificate, when
 // there are none or more than schurMaxUnpenalized, when the bound and nu_P (schurNu) would need more than `available`
 // bytes, or when the likelihood block A of the unpenalized coordinates is not positive definite with cond(A) <= 1e10
-// (collinear unpenalized columns)
-bool buildSchurBound(AbstractModelSpecifics& engine, const std::vector<int>& F, int K, double available,
-                     SchurBound& bound, int* products) {
+// (collinear unpenalized columns). pooledSlots: S of plr (pooledSchurNu()), 0 for other models
+bool buildSchurBound(AbstractModelSpecifics& engine, const std::vector<int>& F, int K, int pooledSlots,
+                     double available, SchurBound& bound, int* products) {
 	const size_t n = F.size();
 	const Eigen::Index u = static_cast<Eigen::Index>(bound.U.size());
-	// live together in schurNu: Bt (|U| x n, counted twice), the U columns of every row (|U| x K) and three vectors of K
-	const double bytes = 8.0 * (2.0 * u * static_cast<double>(n) + (u + 3.0) * K);
+	// live together in schurNu: Bt (|U| x n, counted twice), the U columns of every row (|U| x K) and three vectors of K;
+	// plr's pooledSchurNu() also keeps K x S and twice K x S x S sums
+	const double S = static_cast<double>(pooledSlots);
+	const double bytes = 8.0 * (2.0 * u * static_cast<double>(n) + (u + 3.0) * K + K * (S + 2.0 * S * S));
 	if (u == 0 || u > schurMaxUnpenalized || bytes > available) {
 		return false;
 	}
@@ -401,11 +417,12 @@ double pooledSchurNu(const ModelData<double>& data, const std::vector<int>& F, c
 	const int S = pooled.basisColumns + 1;
 	const size_t n = F.size();
 	const Eigen::Index u = static_cast<Eigen::Index>(bound.U.size());
+	const std::vector<const PooledRows*> parents = pooledParents(data, F);
 	Eigen::MatrixXd XU = Eigen::MatrixXd::Zero(u, K); // the U columns of each row of X
 	std::vector<int> slotU(u);
 	for (Eigen::Index c = 0; c < u; ++c) {
 		slotU[c] = slot[bound.U[c]];
-		for (GenericIterator<double> it(data.getX(), F[bound.U[c]]); it; ++it) {
+		for (PieceIterator<double> it(data.getX(), F[bound.U[c]], parents[bound.U[c]]); it; ++it) {
 			XU(c, it.index()) = it.value();
 		}
 	}
@@ -421,7 +438,7 @@ double pooledSchurNu(const ModelData<double>& data, const std::vector<int>& F, c
 		const Eigen::VectorXd g = bound.A.solve(Eigen::VectorXd(bound.Bt.col(i)));
 		Q.noalias() += g * g.transpose() / precision[i];
 		const int s = slot[i];
-		for (GenericIterator<double> it(data.getX(), F[i]); it; ++it) {
+		for (PieceIterator<double> it(data.getX(), F[i], parents[i]); it; ++it) {
 			const size_t k = it.index();
 			const double x = it.value() / precision[i];
 			square[k * S + s] += x * it.value();
@@ -870,8 +887,10 @@ bool CyclicCoordinateDescent::newtonDirectionCG(NewtonContext& context, Eigen::V
 			// what a built preconditioner keeps is not available to the bound
 			const double retained = (context.woodburyBuilt ? woodburyBytes(static_cast<double>(n)) : 0.0) +
 				(context.nystrom.built ? 8.0 * n * (context.nystrom.Z.cols() + 2.0) : 0.0);
-			if (data != nullptr && buildSchurBound(modelSpecifics, context.F, K, newtonMemoryBudget - retained, bound,
-			                                       &convergenceReport.hessianVectorProducts)) {
+			const int pooledSlots = (data != nullptr && data->getPooledRows().loaded) ?
+				data->getPooledRows().basisColumns + 1 : 0;
+			if (data != nullptr && buildSchurBound(modelSpecifics, context.F, K, pooledSlots, newtonMemoryBudget - retained,
+			                                       bound, &convergenceReport.hessianVectorProducts)) {
 				auto positive = [this](int k) {
 					return !useCrossValidation || static_cast<size_t>(k) >= hWeights.size() || hWeights[k] > 0.0;
 				};
@@ -1559,11 +1578,18 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		}
 		return total;
 	};
+	// the work of the columns' entries in a CCD cycle: plr's parent columns by the subjects their entries stand for
+	// (setUpColumnRows(); else the stored entries, as entryCount)
+	auto workCount = [&](const std::vector<int>& columns) {
+		double total = 0.0;
+		for (int j : columns) total += lrCostModel ? columnRows[j] : columnPieces[j];
+		return total;
+	};
 	auto proxCost = [&]() {
 		const std::vector<int> W = workingSet();
 		if (W.empty()) return 0.0;
 		if (!proxFitsDense(W)) return std::numeric_limits<double>::infinity(); // prox-Newton is dense over W: CCD
-		return modelSpecifics.newtonCostRatio(W) * entryCount(W) / std::max(entryCount(context.F), 1.0);
+		return modelSpecifics.newtonCostRatio(W) * workCount(W) / std::max(workCount(context.F), 1.0);
 	};
 	double costRatio = context.anyLaplace ? proxCost() : modelSpecifics.newtonCostRatio(context.F);
 	convergenceReport.costRatio = costRatio;

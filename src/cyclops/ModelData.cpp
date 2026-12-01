@@ -21,6 +21,7 @@
 // #include <boost/iterator/transform_iterator.hpp>
 
 #include "ModelData.h"
+#include "PieceIterator.h"
 
 namespace bsccs {
 
@@ -1025,9 +1026,10 @@ double ModelData<RealType>::getNormalBasedDefaultVar() const {
 		int startIndex = 0;
 		if (hasInterceptCovariate) ++startIndex;
 		if (hasOffsetCovariate) ++startIndex;
+		const std::vector<char> parent = pooledParentColumns(); // an entry of a parent column at each of its subjects
 		double norm = 0.0;
 		for (size_t index = startIndex; index < getNumberOfColumns(); ++index) {
-			for (GenericIterator<RealType> it(X, static_cast<int>(index)); it; ++it) {
+			for (PieceIterator<RealType> it(X, static_cast<int>(index), parent[index] ? &pooledRows : nullptr); it; ++it) {
 				const double x = static_cast<double>(it.value());
 				norm += x * x * q[it.index() * S + slot[index]];
 			}

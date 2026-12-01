@@ -664,6 +664,8 @@ protected:
 	void setUpColumnRows();
 	std::vector<double> interceptMomentRatio; // sum_i x_ij / sum_i x_ij^2 by column
 	std::vector<double> columnRows; // stored entries by column (K for dense and intercept)
+	std::vector<double> columnPieces; // the subjects of each column's entries (plr: a parent column's stand for its
+	                                  // parents' subjects); else as columnRows
 	std::vector<double> subjectRows; // plr: the rows of each subject (empty otherwise)
 	double totalRows = 0.0; // K, or the person-interval rows of plr
 	struct AdaptiveInterceptState {

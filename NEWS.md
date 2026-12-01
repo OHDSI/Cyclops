@@ -350,6 +350,19 @@ Changes:
    stores and reloads its running sum. The terms are added in the same order and rounded the same way, so results
    are bitwise unchanged. A normal-prior `lr` fit (100,000 rows, 13,000 columns, 18 million values; `"auto"`, Newton)
    takes 11.0 s instead of 12.3 s on 1 thread and 10.8 s instead of 12.2 s on 4; Laplace fits are unchanged
+54. `convertToCyclopsData(..., parentCovariates = )` for `plr` models: subjects (for example the pieces of a person's
+   follow-up) that share an outcome column `parentId` (consecutive in `rowId` order) take the covariates of
+   `parentCovariates` (columns `parentId`, `covariateId`, `covariateValue`) once per parent, and the fit is that of the
+   same data with each parent's values copied to each of its subjects (tests to 1e-10), in less memory and time. The
+   time-basis columns and the interactions of `timeEffectMap`, which may then name only parent covariates, are stored
+   once per parent too, as are the engine's time slots, the parent's part of the linear predictor (one `exp()` per
+   parent in an update of a parent column or of the intercept), the Newton layout and the Hessian's sums over a
+   parent's pairs. Weights, offsets, cross-validation folds, bootstrap samples and robust-variance clusters stay per
+   subject (by `subjectId`, else `rowId`). `convertToLongOutcome()` carries `subjectId` and `parentId`. Other model
+   types, `normalize` and time effects on subject covariates are refused; `summary()`, `reduce()`,
+   `getUnivariableCorrelation()` and `getUnivariableSeparability()` count stored entries. With `parentCovariates`,
+   an NA `covariateId` (in either table, after rows not in the outcomes are dropped) is an error. Data without
+   `parentCovariates` fit bitwise as before
 
 Cyclops v3.8.0
 ==============

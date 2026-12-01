@@ -528,6 +528,20 @@ public:
 
     size_t getColumnIndex(const IdType covariate) const;
 
+    // plr: one flag per column, 1 for a parent column (stored once per parent, at its first subject; PooledRows.h).
+    // The loader checked that every parent column id is a column; each column's id is looked up among the sorted
+    // parent ids (getColumnIndex() searches the columns one by one: O(columns) per id)
+    std::vector<char> pooledParentColumns() const {
+        std::vector<char> flags(getNumberOfColumns(), 0);
+        if (pooledRows.parentColumns.empty()) return flags;
+        std::vector<int64_t> ids(pooledRows.parentColumns);
+        std::sort(ids.begin(), ids.end());
+        for (size_t j = 0; j < flags.size(); ++j) {
+            flags[j] = std::binary_search(ids.begin(), ids.end(), X.getColumn(j).getNumericalLabel()) ? 1 : 0;
+        }
+        return flags;
+    }
+
     void moveTimeToCovariate(bool takeLog);
 
     std::vector<double> normalizeCovariates(const NormalizationType type);
