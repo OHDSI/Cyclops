@@ -4,6 +4,7 @@
  * @author Marc Suchard
  */
 
+#include <cmath>
 #include <sstream>
 #include <vector>
 #include <map>
@@ -837,6 +838,13 @@ void cyclopsSetCvControl(SEXP inRcppCcdInterface, const List& options) {
 		} else {
 			Rcpp::stop("Unknown cross-validation search direction: " + direction);
 		}
+	}
+	if (options.containsElementNamed("upStep")) {
+		const double step = as<double>(options["upStep"]);
+		if (!(step > 1.0 && std::isfinite(step))) {
+			Rcpp::stop("Cross-validation upStep must be finite and greater than 1");
+		}
+		cv.upStep = step;
 	}
 	if (options.containsElementNamed("convergenceType")) {
 		const std::string type = as<std::string>(options["convergenceType"]);
@@ -1801,6 +1809,7 @@ List cyclopsResolveControl(List control, SEXP modelType, SEXP nCovariates) {
         Named("cvMaxIterations") = orNull(r.cvMaxIterations),
         Named("cvMinIterations") = r.cvMinIterations,
         Named("cvSearchDirection") = r.cvSearchDirection,
+        Named("cvUpStep") = r.cvUpStep,
         Named("cvRefine") = r.cvRefine,
         Named("cvNullModelBound") = r.cvNullModelBound,
         Named("cvWarmStart") = r.cvWarmStart,

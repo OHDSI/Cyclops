@@ -561,6 +561,11 @@ Changes:
 89. `fitCyclopsModel(warnings = FALSE)` also holds for the fits of `createNonSeparablePrior()`, which gave their
    warnings regardless. A prior's `fitHook` that names an argument `warnings` gets it; other hooks are called as
    before, so the fits of BrokenAdaptiveRidge 1.0.2 and IterativeHardThresholding 1.0.3 still give their warnings
+90. Auto-search cross-validation (`cvType = "auto"`) under non-legacy fitters now steps upward (toward weaker
+   penalties) by `sqrt(10)` (~3.16x) while keeping 10x downward steps, avoiding expensive 10x overshoots into weak
+   penalties; `UniModalSearch` uses local three-point quadratic bracketing with centered rank-revealing weighted QR
+   and plateau/out-of-bracket guards (`fitter = "legacy"` keeps symmetric 10x steps and, except for `"ls"`, global
+   bracketing with local fallback if degenerate or out of bracket)
 
 Cyclops v3.8.0
 ==============

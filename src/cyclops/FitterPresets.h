@@ -49,6 +49,7 @@ struct ResolvedControl {
 	std::optional<int> cvMaxIterations;
 	int cvMinIterations = 5;
 	std::string cvSearchDirection;
+	double cvUpStep = 10.0;                 // auto-search multiplicative step when increasing variance (sqrt(10) non-legacy)
 	bool cvRefine = false;
 	bool cvNullModelBound = false;
 	bool cvWarmStart = false;

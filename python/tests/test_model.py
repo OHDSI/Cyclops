@@ -1004,3 +1004,90 @@ def test_lower_bound_default_control_certifies_large_laplace():
     assert res_r.convergence["certified"] == 1.0
     assert 0.0 <= res_r.convergence["gapEstimate"] <= res_r.convergence["tauEff"]
     assert np.all(res_r.coefficients[1:] >= 0.0)
+
+
+def test_cv_asymmetric_upstep_presets_and_validation():
+    """Non-legacy fitters resolve cv_up_step = sqrt(10); legacy stays 10."""
+    import math
+    import re
+
+    r_def = _cyclops.resolve_control("default", "lr", 10, False)
+    r_sup = _cyclops.resolve_control("super", "lr", 10, False)
+    r_leg = _cyclops.resolve_control("legacy", "lr", 10, False)
+    assert r_def["cv_up_step"] == pytest.approx(math.sqrt(10.0))
+    assert r_sup["cv_up_step"] == pytest.approx(math.sqrt(10.0))
+    assert r_leg["cv_up_step"] == pytest.approx(10.0)
+
+    # Verify Control._to_options() sets cv_up_step = sqrt(10) and C++ rejects bad values
+    rng = np.random.default_rng(7)
+    X = rng.binomial(1, 0.3, size=(400, 12)).astype(float)
+    prob = 1.0 / (1.0 + np.exp(-(-0.5 + X[:, 0] - X[:, 1])))
+    y = rng.binomial(1, prob, size=400).astype(float)
+    data = CyclopsData.from_arrays(X, y, "lr", add_intercept=True)
+    prior = Prior("laplace", variance="cv", exclude=[0])
+    ctrl_probe = Control(cv_search="auto", fold=3, seed=5, starting_variance=0.01)
+    opts_probe = ctrl_probe._to_options("lr", 12, l1_prior=True)
+    assert opts_probe.cv_up_step == pytest.approx(math.sqrt(10.0))
+    for bad in (0.0, 1.0, -2.0, float("nan"), float("inf")):
+        model = CyclopsModel(data, prior=prior, control=ctrl_probe)
+        opts = model.control._to_options("lr", 12, l1_prior=True)
+        opts.cv_up_step = bad
+        with pytest.raises(_cyclops.CyclopsError, match="cv_up_step"):
+            model._handle.set_options(opts)
+
+    def _completed_vars(log_chunks: list[str]) -> list[float]:
+        text = "\n".join(log_chunks)
+        return [float(m) for m in re.findall(r"Completed at ([0-9.eE+-]+)", text)]
+
+    # Multi-decade upward climb uses sqrt(10) end-to-end and is thread-invariant
+    m1 = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            cv_search="auto",
+            fold=3,
+            seed=5,
+            starting_variance=0.001,
+            threads=1,
+            noise="quiet",
+        ),
+    )
+    f1 = m1.fit()
+    vars_def = _completed_vars(m1.take_log())
+    assert len(vars_def) >= 2
+    assert vars_def[0] == pytest.approx(0.001)
+    assert vars_def[1] == pytest.approx(0.001 * math.sqrt(10.0), rel=1e-4)
+
+    f3 = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            cv_search="auto", fold=3, seed=5, starting_variance=0.001, threads=3
+        ),
+    ).fit()
+    assert f1.converged and f3.converged
+    assert f1.variance == f3.variance
+    assert np.array_equal(f1.coefficients, f3.coefficients)
+
+    # Forcing cv_up_step = 10.0 via C++ options restores a 10x first upward step
+    m10 = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            cv_search="auto",
+            fold=3,
+            seed=5,
+            starting_variance=0.001,
+            threads=1,
+            noise="quiet",
+        ),
+    )
+    opts10 = m10.control._to_options("lr", 12, l1_prior=True)
+    opts10.cv_up_step = 10.0
+    m10._handle.set_options(opts10)
+    r10 = m10.fit()
+    vars_10 = _completed_vars(m10.take_log())
+    assert r10.converged
+    assert len(vars_10) >= 2
+    assert vars_10[0] == pytest.approx(0.001)
+    assert vars_10[1] == pytest.approx(0.01, rel=1e-4)

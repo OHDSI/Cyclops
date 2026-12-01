@@ -24,5 +24,12 @@ test_that("Logistic regression with cross-validation", {
     # 6           7           8           9
     # -0.02982060  0.00000000  0.09693092  0.00000000
 
-    expect_equal(coef(fit)[1], -0.99, tolerance = 0.01, check.attributes = FALSE)
+    # Local 3-point bracketing selects the better cross-validated variance (~0.025 vs legacy global fit ~0.045),
+    # shifting the intercept slightly from -0.992 to -0.979; legacy keeps the original fit.
+    expect_equal(coef(fit)[1], -0.99, tolerance = 0.02, check.attributes = FALSE)
+    fitLegacy <- fitCyclopsModel(cyclopsData = cyclopsData, warnings = FALSE, forceNewObject = TRUE,
+                                 prior = createPrior("laplace", useCrossValidation = TRUE),
+                                 control = createControl(fold = 10, cvRepetitions = 1, fitter = "legacy",
+                                                         startingVariance = 0.1, noiseLevel = "silent", seed = 123))
+    expect_equal(coef(fitLegacy)[1], -0.99, tolerance = 0.01, check.attributes = FALSE)
 })

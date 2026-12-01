@@ -170,6 +170,7 @@ struct FitOptions {
     int min_cv_data = 100;
     bool sync_cv = false;
     int cv_search_direction = 0;         ///< 0 => BBR rule, 1 => up, -1 => down
+    double cv_up_step = 10.0;            ///< auto-search multiplicative step when increasing variance (> 1)
     std::optional<ConvergenceKind> cv_convergence;  ///< unset => as the final fit
     double cv_tolerance = -1.0;          ///< <= 0 => as the final fit
     bool cv_folds_from_defaults = false; ///< "auto" with the default fold criterion: folds stop as CCD's
