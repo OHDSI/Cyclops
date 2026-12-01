@@ -201,3 +201,119 @@ test_that("Cox cross-validation with threads > folds (setSecondOrderThreads) and
                            control = createControl(threads = 4, noiseLevel = "silent"))
     expect_identical(coef(fp4), coef(fp1))
 })
+
+test_that("Auto-search steps up by sqrt(10) and down by 10 on non-legacy fitters, keeping 10 for legacy", {
+    withr::local_seed(202, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    expect_equal(Cyclops:::.resolveControl(createControl(), "lr", 10)$cvUpStep, sqrt(10))
+    expect_equal(Cyclops:::.resolveControl(createControl(fitter = "super"), "lr", 10)$cvUpStep, sqrt(10))
+    expect_equal(Cyclops:::.resolveControl(createControl(fitter = "legacy"), "lr", 10)$cvUpStep, 10)
+
+    cyclopsData <- simulateLr(seed = 202, nrows = 1500, ncovars = 30)
+    prior <- createPrior("laplace", exclude = c(0), useCrossValidation = TRUE)
+    triedVars <- function(...) {
+        log <- capture.output(fit <- fitCyclopsModel(
+            cyclopsData, prior = prior, forceNewObject = TRUE, warnings = FALSE,
+            control = createControl(cvType = "auto", fold = 5, cvRepetitions = 1, seed = 7,
+                                    noiseLevel = "quiet", ...)))
+        lines <- grep("^Completed at ", log, value = TRUE)
+        list(fit = fit, vars = as.numeric(sub("^Completed at ([0-9.eE+-]+).*$", "\\1", lines)))
+    }
+
+    # Stepping up from 0.01 moves by sqrt(10) on default fitter, vs 10 on legacy
+    defUp <- triedVars(startingVariance = 0.01)
+    expect_equal(defUp$vars[1], 0.01, tolerance = 1E-12)
+    expect_equal(defUp$vars[2], 0.01 * sqrt(10), tolerance = 1E-5)
+
+    legUp <- triedVars(startingVariance = 0.01, fitter = "legacy")
+    expect_equal(legUp$vars[1], 0.01, tolerance = 1E-12)
+    expect_equal(legUp$vars[2], 0.1, tolerance = 1E-5)
+
+    # Stepping down from 10 moves by 10 on non-legacy fitters too
+    defDown <- triedVars(startingVariance = 10)
+    expect_equal(defDown$vars[1], 10, tolerance = 1E-12)
+    expect_equal(defDown$vars[2], 1, tolerance = 1E-5)
+
+    # Direct C++ CV control validation rejects non-finite or <= 1 upStep
+    for (bad in list(0, 1, -2, NA_real_, Inf)) {
+        expect_error(Cyclops:::.cyclopsSetCvControl(defUp$fit$interface, list(upStep = bad)), "upStep")
+    }
+})
+
+test_that("Auto-search multi-decade climbs and legacy global-to-local fallback stay strictly inside the local bracket", {
+    # Strong-signal (PS-like) separation where optimal variance is ~2+ decades above startingVariance = 0.001
+    withr::local_seed(303, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    n <- 2500
+    p <- 30
+    X <- matrix(rbinom(n * p, 1, 0.35), n, p)
+    beta <- c(rep(c(1.1, -1.0, 0.9, -0.8), 3), rep(0, p - 12))
+    y <- rbinom(n, 1, plogis(-0.2 + drop(X %*% beta)))
+    nz <- which(X != 0, arr.ind = TRUE)
+    cd <- convertToCyclopsData(data.frame(rowId = seq_len(n), y = y),
+                               data.frame(rowId = nz[, 1], covariateId = nz[, 2], covariateValue = 1),
+                               modelType = "lr", quiet = TRUE)
+    prior <- createPrior("laplace", exclude = c(0), useCrossValidation = TRUE)
+
+    for (refine in c(FALSE, TRUE)) {
+        log <- capture.output(fit <- fitCyclopsModel(
+            cd, prior = prior, forceNewObject = TRUE, warnings = FALSE,
+            control = createControl(cvType = "auto", fold = 5, cvRepetitions = 1, seed = 11,
+                                    startingVariance = 0.001, cvRefine = refine, noiseLevel = "quiet")))
+        vars <- as.numeric(sub("^Completed at ([0-9.eE+-]+).*$", "\\1",
+                               grep("^Completed at ", log, value = TRUE)))
+        avgs <- as.numeric(sub("^AvgPred = ([0-9.eE+-]+).*$", "\\1",
+                               grep("^AvgPred = ", log, value = TRUE)))
+        expect_gte(length(vars), 4)
+        # Consecutive upward steps should increase by sqrt(10)
+        expect_equal(vars[2] / vars[1], sqrt(10), tolerance = 1E-5)
+        expect_equal(vars[3] / vars[2], sqrt(10), tolerance = 1E-5)
+        expect_equal(fit$return_flag, "SUCCESS")
+        # Selected variance must lie strictly inside the local 3-point bracket around the best evaluated variance
+        ord <- order(vars)
+        sVars <- vars[ord]
+        bestIdx <- which.max(avgs[ord])
+        expect_gt(bestIdx, 1L)
+        expect_lt(bestIdx, length(sVars))
+        expect_gt(fit$variance, sVars[bestIdx - 1L])
+        expect_lt(fit$variance, sVars[bestIdx + 1L])
+    }
+
+    # Legacy global fit over a skewed multi-decade downward trajectory [0.1, 1, 10, 100, 1000, 10000] tilts
+    # outside the local bracket (0.1, 10); validFit rejects it and falls back cleanly to the local 3-point bracket
+    legFallback <- fitCyclopsModel(
+        cd, prior = prior, forceNewObject = TRUE, warnings = FALSE,
+        control = createControl(cvType = "auto", fold = 5, cvRepetitions = 1, seed = 11,
+                                fitter = "legacy", startingVariance = 1E4, noiseLevel = "silent"))
+    expect_equal(legFallback$return_flag, "SUCCESS")
+    expect_gt(legFallback$variance, 0.1)
+    expect_lt(legFallback$variance, 10)
+})
+
+test_that("Null-model escape probe stops at 100x nullModelVariance without floating-point overshoot", {
+    # Pure noise: null model is optimal, so super fitter probes upward from nullModelVariance up to 100x
+    withr::local_seed(404, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    n <- 600
+    p <- 20
+    X <- matrix(rbinom(n * p, 1, 0.25), n, p)
+    y <- rbinom(n, 1, 0.25)
+    nz <- which(X != 0, arr.ind = TRUE)
+    cd <- convertToCyclopsData(data.frame(rowId = seq_len(n), y = y),
+                               data.frame(rowId = nz[, 1], covariateId = nz[, 2], covariateValue = 1),
+                               modelType = "lr", quiet = TRUE)
+    prior <- createPrior("laplace", exclude = c(0), useCrossValidation = TRUE)
+
+    log <- capture.output(fit <- fitCyclopsModel(
+        cd, prior = prior, forceNewObject = TRUE, warnings = FALSE,
+        control = createControl(cvType = "auto", fold = 5, cvRepetitions = 1, seed = 9,
+                                fitter = "super", startingVariance = 1E-8, noiseLevel = "quiet")))
+    nullVar <- as.numeric(sub(".*null-model variance ([0-9.eE+-]+).*", "\\1",
+                              grep("null-model variance", log, value = TRUE)[1]))
+    vars <- as.numeric(sub("^Completed at ([0-9.eE+-]+).*$", "\\1",
+                           grep("^Completed at ", log, value = TRUE)))
+    expect_equal(fit$return_flag, "SUCCESS")
+    expect_equal(vars[1], nullVar, tolerance = 1E-5)
+    # First step goes straight up by sqrt(10); exactly 4 probes reach 100 * nullVar and stop without overshooting
+    expect_equal(vars[2], nullVar * sqrt(10), tolerance = 1E-5)
+    expect_equal(length(vars), 5L)
+    expect_equal(max(vars), 100 * nullVar, tolerance = 1E-4)
+    expect_equal(fit$variance, nullVar, tolerance = 1E-5)
+})

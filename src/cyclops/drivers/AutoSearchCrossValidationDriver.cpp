@@ -219,9 +219,14 @@ MaxPoint AutoSearchCrossValidationDriver::doCrossValidationLoop(
 
 	        // Local search. The searcher is rebuilt after each step, so that every hyperparameter tried is
 	        // compared over the same folds (computeCommonFoldEstimates()). The first step goes up from a
-	        // variance below firstCut and down otherwise.
-	        const double firstCut = (arguments.searchDirection == 0) ? 1.0 :
-	            (arguments.searchDirection > 0) ? std::numeric_limits<double>::infinity() : 0.0;
+	        // variance below firstCut and down otherwise; when starting at the null-model variance, step
+	        // straight up rather than stepping below it and bouncing.
+	        const double upStep = (arguments.upStep > 1.0 && std::isfinite(arguments.upStep)) ? arguments.upStep : 10.0;
+	        const bool startAtNull = nullModelVariance > 0.0 && currentOptimal[dim] <= nullModelVariance * (1.0 + 1E-9);
+	        const double firstCut = startAtNull ? std::numeric_limits<double>::infinity() :
+	            ((arguments.searchDirection == 0) ? 1.0 :
+	            (arguments.searchDirection > 0) ? std::numeric_limits<double>::infinity() : 0.0);
+	        const bool localFit = modelData.getModelType() == ModelType::NORMAL || upStep < 10.0;
 	        std::vector<double> triedValues;
 	        std::vector<std::vector<double>> triedScores;
 	        std::unique_ptr<UniModalSearch> searcher;
@@ -253,11 +258,11 @@ MaxPoint AutoSearchCrossValidationDriver::doCrossValidationLoop(
 
 	            std::vector<double> means, stdDevs;
 	            computeCommonFoldEstimates(triedScores, means, stdDevs);
-	            // least squares: the cross-validated likelihood is far from quadratic over several decades of
-	            // variance (flat towards no penalty, steep towards the null model), so fit it locally
+	            // Fit locally when the search uses finer upward steps or for least squares: the cross-validated
+	            // likelihood is far from quadratic over several decades of variance (flat towards no penalty,
+	            // steep towards the null model), so distant points would otherwise skew the peak
 	            searcher.reset(new UniModalSearch(10, 0.01, log(1.5), firstCut,
-	                                              modelData.getModelType() == ModelType::NORMAL,
-	                                              searchTie(allArguments)));
+	                                              localFit, searchTie(allArguments), upStep));
 	            int nScored = 0;
 	            for (size_t p = 0; p < triedValues.size(); ++p) {
 	                if (means[p] == means[p]) { // a hyperparameter without any computed fold is left out
@@ -309,8 +314,8 @@ MaxPoint AutoSearchCrossValidationDriver::doCrossValidationLoop(
 	                if (!nullTried) {
 	                    next = StepValue(true, nullModelVariance, 0.0);
 	                } else if (std::abs(log(searcher->bestx()) - log(nullModelVariance)) < 1E-9 &&
-	                           largest < 100.0 * nullModelVariance) {
-	                    next = StepValue(true, largest * 10.0, 0.0);
+	                           largest < 99.9 * nullModelVariance) {
+	                    next = StepValue(true, largest * upStep, 0.0);
 	                } else {
 	                    next = StepValue(false, searcher->bestx(), searcher->besty());
 	                }

@@ -426,6 +426,11 @@ Changes:
    returned for its empty log-file name, and read past the last column
 64. Cyclops compiles against RcppEigen 0.5 (Eigen 5) without deprecation warnings: the SVDs of the Newton-CG
    preconditioner take their options as a template parameter there, and as a constructor argument with Eigen 3.4
+65. Auto-search cross-validation (`cvType = "auto"`) under non-legacy fitters now steps upward (toward weaker
+   penalties) by `sqrt(10)` (~3.16x) while keeping 10x downward steps, avoiding expensive 10x overshoots into weak
+   penalties; `UniModalSearch` uses local three-point quadratic bracketing with centered rank-revealing weighted QR
+   and plateau/out-of-bracket guards (`fitter = "legacy"` keeps symmetric 10x steps and, except for `"ls"`, global
+   bracketing with local fallback if degenerate or out of bracket)
 
 Cyclops v3.8.0
 ==============

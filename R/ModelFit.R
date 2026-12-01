@@ -866,7 +866,11 @@ print.cyclopsFit <- function(x, show.call=TRUE ,...) {
 #'                              it the fit stops there, as coordinate descent does, with
 #'                              \code{fit$convergence$certificate = "none"} and the bound it has (cross-validation folds of \code{"auto"} stop at the \code{"kkt"} test without certifying, while bounded final fits with a duality-gap or strong-convexity certificate continue until certified)
 #' @param cvType						String: name of cross validation search.
-#' 													Option \code{"auto"} selects an auto-search following BBR.
+#' 													Option \code{"auto"} selects an auto-search following BBR (under non-legacy fitters,
+#' 													stepping upward toward weaker penalties by \code{sqrt(10)} with local three-point
+#' 													quadratic bracketing while keeping 10x downward steps; \code{fitter = "legacy"}
+#' 													keeps symmetric 10x steps and, except for \code{"ls"}, global bracketing with local
+#' 													fallback if the global fit is degenerate or out of bracket).
 #' 													Option \code{"grid"} selects a grid-search cross validation
 #' @param fold							Numeric: Number of random folds to employ in cross validation
 #' @param lowerLimit				Numeric: Lower prior variance limit for grid-search
@@ -923,7 +927,8 @@ print.cyclopsFit <- function(x, show.call=TRUE ,...) {
 #'                              \code{"clr"}, \code{"clr_efron"}, \code{"clr_exact"}), \code{"cox"} models on the
 #'                              CPU, profile likelihoods and confidence intervals. Bug fixes apply to every fitter,
 #'                              except that \code{"legacy"} keeps the earlier cross-validation score of
-#'                              \code{"lr"} models (held-out cases only), which \code{"plr"} models take too. \code{"cox_counting"} models need another
+#'                              \code{"lr"} models (held-out cases only), which \code{"plr"} models take too, and symmetric
+#'                              10x auto-search steps with global bracketing (except \code{"ls"}). \code{"cox_counting"} models need another
 #'                              fitter. \code{"super"} runs the code of \code{"default"} and changes how \code{"lr"}
 #'                              and \code{"plr"} models are fit through the defaults of \code{convergenceType} and the
 #'                              arguments below: cross-validation fold fits that start from each fold's previous
@@ -1392,6 +1397,7 @@ getCrossValidationInfo <- function(object) {
 .cvControlOptions <- function(control) {
     valueOr <- function(value, default) if (is.null(value)) default else value
     list(searchDirection = control$cvSearchDirection,
+         upStep = valueOr(control$cvUpStep, 10.0),
          refine = control$cvRefine,
          nullModelBound = control$cvNullModelBound,
          convergenceType = valueOr(control$cvConvergenceType, ""),

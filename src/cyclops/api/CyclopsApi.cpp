@@ -935,6 +935,7 @@ void Model::Impl::applyOptions() {
     arguments.crossValidation.syncCV = options.sync_cv;
     arguments.crossValidation.warmStart = options.cv_warm_start;
     arguments.crossValidation.searchDirection = options.cv_search_direction;
+    arguments.crossValidation.upStep = options.cv_up_step;
     arguments.crossValidation.foldConvergenceType = options.cv_convergence
         ? toConvergenceType(*options.cv_convergence) : -1;
     arguments.crossValidation.foldTolerance = options.cv_tolerance;
@@ -1088,6 +1089,9 @@ void Model::set_prior(const PriorOptions& prior) {
 }
 
 void Model::set_options(const FitOptions& options) {
+    if (!(options.cv_up_step > 1.0 && std::isfinite(options.cv_up_step))) {
+        throw CyclopsError("cv_up_step must be finite and greater than 1");
+    }
     impl_->options = options;
     impl_->applyOptions();
 }
