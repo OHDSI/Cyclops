@@ -774,6 +774,57 @@ def test_singular_laplace_logistic_across_panel_boundary():
     assert obj_newt - obj_ccd <= 1e-6 + 1e-9 * abs(obj_ccd)
 
 
+def test_prox_newton_near_null_no_cycling():
+    """Near-duplicate columns differing only on tail rows must not 2-cycle."""
+    rng = np.random.default_rng(7)
+    n = 1000
+    x1 = rng.binomial(1, 0.25, size=n).astype(float)
+    x1[:4] = [1.0, 1.0, 0.0, 0.0]
+    x2 = x1.copy()
+    x2[:4] = [0.0, 0.0, 1.0, 1.0]
+    x3 = rng.binomial(1, 0.3, size=n).astype(float)
+    eta = -0.2 + 3.0 * x1 - 1.0 * x3
+    y = rng.binomial(1, 1.0 / (1.0 + np.exp(-eta)), size=n).astype(float)
+    y[:4] = 0.0
+    offset = np.zeros(n)
+    offset[:4] = -21.0
+    X = np.column_stack([x1, x2, x3])
+
+    data = CyclopsData.from_arrays(
+        X, y, "lr", offset=offset, offset_already_log=True, add_intercept=True
+    )
+    prior = Prior("laplace", variance=5.0, exclude=[0])
+    newt = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            algorithm="newton",
+            convergence="gap",
+            tolerance=1e-8,
+            max_iterations=30,
+            merge_duplicates=False,
+        ),
+    ).fit()
+    ccd = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            algorithm="ccd",
+            convergence="kkt",
+            tolerance=1e-8,
+            max_iterations=50000,
+            merge_duplicates=False,
+        ),
+    ).fit()
+    assert newt.converged
+    assert newt.convergence["rankDeficientFaceRounds"] > 0
+    assert newt.convergence["faceRounds"] < 50
+    assert newt.convergence["fallbacks"] == 0
+    obj_newt = -(newt.log_likelihood + newt.log_prior)
+    obj_ccd = -(ccd.log_likelihood + ccd.log_prior)
+    assert obj_newt - obj_ccd <= 1e-6 + 1e-9 * abs(obj_ccd)
+
+
 # ---------------------------------------------------------------------------
 # Lower bounds (createPrior(lowerBound=))
 # ---------------------------------------------------------------------------
