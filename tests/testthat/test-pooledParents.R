@@ -151,6 +151,18 @@ test_that("plr parent rows equal copied pieces under lower bounds, with a parent
         expect_equal(coef(parent), coef(copied), tolerance = 1E-10)
         expect_equal(parent$log_likelihood, copied$log_likelihood, tolerance = 1E-10)
     }
+    # a Laplace prior under the default control: "auto" certifies by the plr duality gap, whose dual reads the parent
+    # sums and the bounds
+    laplaceFit <- function(data) {
+        fitCyclopsModel(data, prior = createPrior("laplace", variance = 10, exclude = 0, lowerBound = bounds(data)),
+                        control = createControl(noiseLevel = "silent"), forceNewObject = TRUE)
+    }
+    copied <- laplaceFit(copiedData)
+    parent <- laplaceFit(parentForm)
+    expect_equal(parent$convergence$certificate, "dual")
+    expect_identical(coef(parent)[["1"]], -0.25)
+    expect_equal(coef(parent), coef(copied), tolerance = 1E-10)
+    expect_equal(parent$log_likelihood, copied$log_likelihood, tolerance = 1E-10)
 })
 
 test_that("plr parent rows equal copied pieces under a Laplace prior with cross-validation by subject, and by piece with duplicate columns", {
