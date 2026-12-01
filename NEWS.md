@@ -426,6 +426,11 @@ Changes:
    returned for its empty log-file name, and read past the last column
 64. Cyclops compiles against RcppEigen 0.5 (Eigen 5) without deprecation warnings: the SVDs of the Newton-CG
    preconditioner take their options as a template parameter there, and as a constructor argument with Eigen 3.4
+65. Default L1 and elastic-net logistic cross-validation search folds under `algorithm = "auto"` with active-set
+   cycling (`activeSetEvery > 0`, default for `>= 1000` covariates, on `"lr"` and `"plr"` with `plrCostModel = "lr"`)
+   now use the kkt-guided active-set coordinate-descent path of 59 (with rent-then-buy prox-Newton fallback if
+   coordinate descent stalls), while final fits, `returnCvPredictions` refits, narrow models (`activeSetEvery == 0`),
+   default `"plr"`, and explicit fold criteria keep the Newton-first path
 
 Cyclops v3.8.0
 ==============

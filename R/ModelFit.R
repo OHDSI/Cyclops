@@ -314,8 +314,8 @@ fitCyclopsModel <- function(cyclopsData,
     control$cvFoldOfRow <- if (is.null(folds)) integer(0) else ifelse(is.na(folds$index), -1L, folds$index - 1L)
 
     # logistic "auto" with an L1 part in its prior (Laplace, or an elastic net with laplaceFraction > 0) keeps the
-    # Newton-first path, and with it the default of merging duplicate columns; "auto" runs coordinate descent first only
-    # for priors without one (as the C++ side decides)
+    # Newton-first path for final fits (and default duplicate merging); wide default CV search folds with active-set
+    # cycling take the kkt-guided path on C++, while non-L1 priors run coordinate descent first throughout
     hasL1 <- any(prior$priorType == "laplace") ||
         (any(prior$priorType == "elasticnet") && any(as.numeric(prior$laplaceFraction) > 0))
     if (is.null(control$mergeDuplicates) && cyclopsData$modelType %in% c("lr", "plr") &&
@@ -859,7 +859,10 @@ print.cyclopsFit <- function(x, show.call=TRUE ,...) {
 #'                              optimum of the log posterior is below \code{tolerance}; it needs a model with
 #'                              second-order kernels (so far \code{"cox"}, \code{"cox_counting"}, \code{"cpr"}, \code{"sccs"},
 #'                              \code{"clr"}, \code{"lr"} and \code{"plr"} with the logit link, in double precision on the CPU) and normal, Laplace, elastic-net or no priors (Laplace logistic fits are certified by the duality gap and fits with a normal part on every free coefficient by the strong-convexity bound; other L1 fits stop on an estimate rather than a certified bound). For logistic regression, coordinate descent
-#'                              under \code{"gap"} (\code{"ccd"}, \code{"auto"} with a prior that has no L1 part, and \code{"auto"} with lower bounds)
+#'                              under \code{"gap"} (\code{"ccd"}, \code{"auto"} with a prior that has no L1 part, \code{"auto"} with
+#'                              lower bounds, and default cross-validation search folds of \code{"auto"} with L1/elastic-net
+#'                              priors and active-set cycling, default for \code{>= 1000} covariates, on \code{"lr"} or
+#'                              \code{"plr"} with \code{plrCostModel = "lr"})
 #'                              runs as under \code{"kkt"} with \code{fitter = "super"}, and its \code{"kkt"} stop
 #'                              (1e-4; 3e-3 in cross-validation folds of \code{"auto"}) triggers the certificate. When \code{"gap"} comes from the defaults of \code{"auto"}, certifying
 #'                              past that stop may cost a tenth of the fit's work (or about a millisecond) when unbounded; beyond
@@ -902,7 +905,9 @@ print.cyclopsFit <- function(x, show.call=TRUE ,...) {
 #' @param algorithm             String: name of fitting algorithm to employ: \code{"ccd"} (cyclic coordinate
 #'                              descent), \code{"mm"}, \code{"auto"} (coordinate descent that switches to Newton
 #'                              steps when they are projected to be cheaper, and back on failure; for logistic
-#'                              regression under \code{"gap"} with a prior that has no L1 part, such as ridge, only
+#'                              regression under \code{"gap"} without an L1 prior, and on default cross-validation
+#'                              search folds with L1/elastic-net priors and active-set cycling (default for \code{>= 1000}
+#'                              covariates, on \code{"lr"} or \code{"plr"} with \code{plrCostModel = "lr"}), only
 #'                              once coordinate descent has spent what four of them cost and is projected to need
 #'                              much more, or stalls) or
 #'                              \code{"newton"} (Newton steps after three coordinate-descent cycles). \code{NULL}

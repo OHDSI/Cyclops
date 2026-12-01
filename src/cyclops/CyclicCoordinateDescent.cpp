@@ -966,15 +966,23 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 	const int qnQ = 0;
 
 	initialBound = arguments.initialBound;
-	// "auto" runs the kkt-guided coordinate descent for fits without L1 penalties only: Laplace and elastic-net fits keep the
-	// Newton-first path, which was faster on real PatientLevelPrediction designs (prox-Newton over a small working set);
-	// an explicit "ccd" with "gap" is kkt-guided whatever the priors, and so is "auto" under lower bounds (no Newton steps)
+	// "auto" runs the kkt-guided coordinate descent without L1 penalties, under lower bounds (no Newton steps), and on
+	// wide logistic cross-validation search folds with L1 penalties (where active-set cycling skips the mostly-zero
+	// coordinates and default folds stop at the kkt fold tolerance instead of certifying a gap, while still switching to
+	// prox-Newton if coordinate descent stalls). Final fits, prediction refits, explicit fold criteria, narrow models
+	// (activeSetEvery == 0), and default plr keep the Newton-first path; an explicit "ccd" with "gap" is kkt-guided
+	// whatever the priors
 	bool anyL1 = false;
 	for (int j = 0; j < J && !anyL1; ++j) {
 		double precision = 0.0, lambda = 0.0;
 		anyL1 = !fixBeta[j] && jointPrior->getNewtonPenalty(j, &precision, &lambda) && lambda > 0.0;
 	}
-	kktGuided = convergenceType == GAP && (algorthmType == AlgorithmType::CCD || (algorthmType == AlgorithmType::AUTO && (!anyL1 || bounded))) &&
+	const bool l1DefaultCvFold = anyL1 && arguments.fallbackConvergenceType >= 0 &&
+		arguments.certificationBudget == 0.0 && arguments.activeSetEvery > 0 &&
+		(hXI.getModelType() == ModelType::LOGISTIC ||
+		 (hXI.getModelType() == ModelType::POOLED_LOGISTIC && arguments.lrCostModel));
+	kktGuided = convergenceType == GAP &&
+		(algorthmType == AlgorithmType::CCD || (algorthmType == AlgorithmType::AUTO && (!anyL1 || bounded || l1DefaultCvFold))) &&
 		(hXI.getModelType() == ModelType::LOGISTIC || hXI.getModelType() == ModelType::POOLED_LOGISTIC) && !usingGPU && !usingCUDA && !syncCV && !(profileActive && !bounded);
 	// Active-set cycling relies on full sweeps for its stop tests: those of the kkt criterion, or those of the kkt-guided
 	// "gap" path (findModeGap(), which decides only after full sweeps; logistic cycles are serial whatever the threads).
