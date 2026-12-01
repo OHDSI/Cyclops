@@ -213,6 +213,9 @@ convertToLongOutcome <- function(outcomes) {
     covariateIds <- unique(covariates$covariateId)
     if (!is.null(parentCovariates)) { # (the parent values join the subjects' in the loader, below)
         covariateIds <- sort(unique(c(covariateIds, parentIds)))
+        if (any(as.numeric(covariateIds) != trunc(as.numeric(covariateIds)))) { # (the loader reads ids as integers)
+            stop("With parentCovariates, covariateIds must be whole numbers", call. = FALSE)
+        }
     }
 
     interactions <- NULL

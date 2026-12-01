@@ -409,8 +409,9 @@ Changes:
    subject (by `subjectId`, else `rowId`). `convertToLongOutcome()` carries `subjectId` and `parentId`. Other model
    types, `normalize` and time effects on subject covariates are refused; `summary()`, `reduce()`,
    `getUnivariableCorrelation()` and `getUnivariableSeparability()` count stored entries. With `parentCovariates`,
-   an NA `covariateId` (in either table, after rows not in the outcomes are dropped) is an error. Data without
-   `parentCovariates` fit bitwise as before
+   a `covariateId` that is NA (in either table, after rows not in the outcomes are dropped) or not a whole number is
+   an error. Data without `parentCovariates` fit bitwise as before, except the long outcomes of
+   `convertToLongOutcome()` for outcomes with a `subjectId`, which now keep it and so fit by subject
 
 Cyclops v3.8.0
 ==============

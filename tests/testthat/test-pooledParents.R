@@ -266,6 +266,7 @@ test_that("parentCovariates errors", {
     naOutside <- rbind(covariates, data.frame(rowId = 99, covariateId = NA, covariateValue = 1)) # (dropped first)
     expect_error(convertToCyclopsData(outcomes, naOutside, modelType = "plr", quiet = TRUE,
                                       parentCovariates = baseline), NA)
+    expect_error(convert(parentCovariates = rbind(baseline, transform(baseline, covariateId = 1.5))), "whole numbers")
     timeBasis <- data.frame(interval = 1:2, covariateId = 10, covariateValue = 1:2)
     expect_error(convert(timeBasis = timeBasis,
                          timeEffectMap = data.frame(covariateId = 3, timeCovariateId = 10, interactionId = 20)),
