@@ -125,6 +125,34 @@ test_that("plr parent rows take the copied pieces' path on the default ridge pat
     expect_equal(coef(fits[[2]]), coef(fits[[1]]), tolerance = 1E-10)
 })
 
+test_that("plr parent rows equal copied pieces under lower bounds, with a parent covariate at its bound", {
+    # the same data whatever RNGversion() other test files set (parentData() calls set.seed(7))
+    kind <- RNGkind()
+    on.exit(suppressWarnings(RNGkind(kind[1], kind[2], kind[3])), add = TRUE)
+    RNGkind("Mersenne-Twister", "Inversion", "Rejection")
+    # bounds by covariate id: parent covariate 1 at -0.25 (-0.80 without it) and subject covariate 3 at 0 (-0.49)
+    bounds <- function(data) {
+        ids <- as.character(getCovariateIds(data))
+        ifelse(ids == "1", -0.25, ifelse(ids == "3", 0, -Inf))
+    }
+    copiedData <- parentData("copied")
+    parentForm <- parentData("parent")
+    expect_identical(getCovariateIds(parentForm), getCovariateIds(copiedData))
+    for (algorithm in c("auto", "ccd")) {
+        boundedFit <- function(data) {
+            fitCyclopsModel(data, prior = createPrior("normal", variance = 4, exclude = 0, lowerBound = bounds(data)),
+                            control = createControl(algorithm = algorithm, noiseLevel = "silent"), forceNewObject = TRUE)
+        }
+        copied <- boundedFit(copiedData)
+        parent <- boundedFit(parentForm)
+        expect_equal(parent$return_flag, "SUCCESS")
+        expect_identical(coef(parent)[["1"]], -0.25)
+        expect_true(all(coef(parent) >= bounds(parentForm)))
+        expect_equal(coef(parent), coef(copied), tolerance = 1E-10)
+        expect_equal(parent$log_likelihood, copied$log_likelihood, tolerance = 1E-10)
+    }
+})
+
 test_that("plr parent rows equal copied pieces under a Laplace prior with cross-validation by subject, and by piece with duplicate columns", {
     cvFit <- function(data) {
         fitCyclopsModel(data, prior = createPrior("laplace", useCrossValidation = TRUE, exclude = 0),
