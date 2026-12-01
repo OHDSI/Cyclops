@@ -1795,14 +1795,16 @@ void CyclicCoordinateDescent::findMode(
 	trackKkt = convergenceType == KKT || kktGuided;
 	kktConsecutive = 0;
 	// (the data do not change; plrCostModel = "lr" counts lr's entries on the person-interval rows, setUpColumnRows(), so
-	// plr's kkt-guided decisions are lr's on its expanded rows)
+	// plr's kkt-guided decisions are lr's on its expanded rows; plr with parents counts a parent column's entries by the
+	// subjects they stand for, columnPieces, as the copied pieces store them)
 	if (columnWork.size() != static_cast<size_t>(J) || columnWorkLrCost != lrCostModel) {
-		if (lrCostModel) setUpColumnRows();
+		const bool parents = hXI.getPooledRows().hasParents();
+		if (lrCostModel || parents) setUpColumnRows();
 		columnWork.resize(J);
 		for (int j = 0; j < J; ++j) {
 			const FormatType format = hXI.getColumnType(j);
-			columnWork[j] = lrCostModel ? columnRows[j] : ((format == DENSE || format == INTERCEPT) ? static_cast<double>(K) :
-				static_cast<double>(hXI.getNumberOfEntries(j)));
+			columnWork[j] = lrCostModel ? columnRows[j] : parents ? columnPieces[j] :
+				((format == DENSE || format == INTERCEPT) ? static_cast<double>(K) : static_cast<double>(hXI.getNumberOfEntries(j)));
 		}
 		columnWorkLrCost = lrCostModel;
 	}

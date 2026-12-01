@@ -1768,8 +1768,9 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	// kkt-guided: stop tests whose kkt criterion of the cycles had passed but whose residual at the end of the sweep did not
 	// (coordinate descent crawling along correlated directions; a fit that converges passes it at once)
 	int failedEndChecks = 0;
-	// one full sweep: a visit of every free coordinate of F reads its column
-	const double sweepWork = std::max(entryCount(context.F), 1.0);
+	// one full sweep: a visit of every free coordinate of F reads its column (plr's parent columns: the subjects their
+	// entries stand for, as findMode()'s columnWork counts a visit)
+	const double sweepWork = std::max(workCount(context.F), 1.0);
 	// prox-Newton reads the gradient over all of F at every iteration, about 0.8 of a sweep (measured: a column dot
 	// against a coordinate visit); newtonCostRatio() counts only its work over the working set
 	const double proxGradientSweeps = 0.8;
@@ -1801,7 +1802,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		const std::vector<int> W = workingSet();
 		if (unbudgetedWorkingSet == 0 || std::abs(static_cast<double>(W.size()) - static_cast<double>(unbudgetedWorkingSet)) >
 				0.1 * static_cast<double>(unbudgetedWorkingSet)) {
-			unbudgetedCost = modelSpecifics.newtonCostRatio(W) * entryCount(W) / std::max(entryCount(context.F), 1.0);
+			unbudgetedCost = modelSpecifics.newtonCostRatio(W) * workCount(W) / std::max(workCount(context.F), 1.0);
 			unbudgetedWorkingSet = std::max<size_t>(W.size(), 1);
 		}
 		return unbudgetedCost + proxGradientSweeps;

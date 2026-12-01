@@ -111,6 +111,20 @@ test_that("plr parent rows equal copied pieces: coefficients, log likelihood, vc
     expect_error(predict(parent), "not yet implemented")
 })
 
+test_that("plr parent rows take the copied pieces' path on the default ridge path (kkt-guided \"gap\" of \"auto\")", {
+    # coordinate descent's work counts a parent column's entries by the subjects they stand for, as the copied pieces
+    # store them, so both forms make the same decisions
+    w <- rep(c(1, 2, 0, 3), 10)
+    fits <- lapply(c("copied", "parent"), function(form) {
+        data <- parentData(form)
+        updateWeights(data, w)
+        fitCyclopsModel(data, prior = createPrior("normal", variance = 1, exclude = 0),
+                        control = createControl(noiseLevel = "silent"))
+    })
+    expect_identical(fits[[2]]$convergence$newtonIterations, fits[[1]]$convergence$newtonIterations)
+    expect_equal(coef(fits[[2]]), coef(fits[[1]]), tolerance = 1E-10)
+})
+
 test_that("plr parent rows equal copied pieces under a Laplace prior with cross-validation by subject, and by piece with duplicate columns", {
     cvFit <- function(data) {
         fitCyclopsModel(data, prior = createPrior("laplace", useCrossValidation = TRUE, exclude = 0),
