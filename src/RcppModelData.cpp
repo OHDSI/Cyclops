@@ -819,9 +819,9 @@ List distinctIdCounts(const NumericVector& x) {
 // columns are columnId (sorted, distinct); parentCounts[j] values of column parentIds[j] come from the parents (from
 // .distinctIdCounts(): not counted again). A counting sort by column (each column's values in input order, the
 // subjects' first), then a stable sort of each column by row: the order of order(covariateId, rowId) of the combined
-// columns. Returns the first column's index and the rows and values of the columns returnIds (the time effects, for their
-// interactions); or, when a parent column has two values at a row (a parentId repeated with a covariateId), index NULL,
-// and nothing is loaded
+// columns, loaded by column (loadColumns(): no id per value). Returns the first column's index and the rows and values of
+// the columns returnIds (the time effects, for their interactions); or, when a parent column has two values at a row (a
+// parentId repeated with a covariateId), index NULL, and nothing is loaded
 // [[Rcpp::export(".loadCyclopsDataParentCovariates")]]
 List cyclopsLoadDataParentCovariates(Environment x,
         const NumericVector& columnId,
@@ -858,14 +858,13 @@ List cyclopsLoadDataParentCovariates(Environment x,
     for (size_t k = 0; k < K; ++k) start[k + 1] += start[k];
 
     const size_t n = start[K];
-    std::vector<int64_t> id(n), row(n);
+    std::vector<int64_t> row(n);
     std::vector<double> value(n);
     std::vector<size_t> next(start.begin(), start.end() - 1);
     auto put = [&](const size_t k, const double r, const double v) {
         if (next[k] == start[k + 1]) Rcpp::stop("More covariate values than counted");
         const size_t e = next[k]++;
-        id[e] = NumberView::idOfDouble(columnId[k]); // (as loadNewSqlCyclopsDataMultipleX() reads its ids)
-        row[e] = NumberView::idOfDouble(r);
+        row[e] = NumberView::idOfDouble(r); // (as loadNewSqlCyclopsDataMultipleX() reads its ids)
         value[e] = v;
     };
     for (R_xlen_t i = 0; i < covariateId.size(); ++i) put(column(covariateId[i]), rowId[i], covariateValue[i]);
@@ -896,8 +895,16 @@ List cyclopsLoadDataParentCovariates(Environment x,
     std::vector<std::pair<int64_t, double>>().swap(entries);
     if (repeated) return List::create(_["index"] = R_NilValue);
 
-    const int index = data->loadMultipleX(NumberView(id), NumberView(row), NumberView(value), false, false, false, false);
-    std::vector<int64_t>().swap(id);
+    const NumberView ids(columnId.begin(), K, NumberView::DOUBLE);
+    int index;
+    if (n <= static_cast<size_t>(std::numeric_limits<int>::max())) { // (loadColumns() takes int column starts)
+        const std::vector<int> columnStarts(start.begin(), start.end());
+        index = data->loadColumns(columnStarts.data(), K, ids, NumberView(row), NumberView(value), false);
+    } else {
+        std::vector<int64_t> id(n);
+        for (size_t k = 0; k < K; ++k) std::fill(id.begin() + start[k], id.begin() + start[k + 1], ids.id(k));
+        index = data->loadMultipleX(NumberView(id), NumberView(row), NumberView(value), false, false, false, false);
+    }
     List interactions(returnIds.size());
     for (R_xlen_t m = 0; m < returnIds.size(); ++m) {
         const size_t k = column(returnIds[m]);
