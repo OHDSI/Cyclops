@@ -731,3 +731,61 @@ test_that("prox-Newton near-null rays do not 2-cycle on near-duplicate tail colu
     expect_equal(newt5b$convergence$fallbacks, 0)
     expect_lte(objective(newt5b) - objective(ccd5b), 1e-5 + 1e-8 * abs(objective(ccd5b)))
 })
+
+test_that("plr near-null face with parent rows: no 2-cycle, and parent and copied pieces agree", {
+    # The first near-null case above as pooled logistic data: 1000 persons with 1 or 2 one-interval pieces each.
+    # x1, x2 and x3 are person-level; xTail (fixed at -21) gives the 4 tail persons tiny weights.
+    # Three forms of the same data: covariates on parents, copied to every piece, and mixed
+    # (x2 on the pieces, the rest on parents, which exercises the parent x piece Hessian pairs).
+    set.seed(7)
+    nP <- 1000
+    x1 <- rbinom(nP, 1, 0.25)
+    x1[1:4] <- c(1, 1, 0, 0)
+    x2 <- x1
+    x2[1:4] <- c(0, 0, 1, 1)
+    x3 <- rbinom(nP, 1, 0.3)
+    xTail <- numeric(nP)
+    xTail[1:4] <- 1
+    lp <- -0.9 + 3.0 * x1 - 1.0 * x3
+    ev1 <- rbinom(nP, 1, plogis(lp))
+    ev2 <- rbinom(nP, 1, plogis(lp))
+    ev1[1:4] <- 0
+    ev2[1:4] <- 0
+    exit <- ifelse(ev1 == 1, 1, 2)
+    person <- rep(1:nP, exit)
+    k <- sequence(exit)
+    outcomes <- data.frame(rowId = seq_along(person), parentId = person, entry = k, exit = k,
+                           y = ifelse(k == 1, ev1[person], ev2[person]))
+    X <- cbind(xTail, x1, x2, x3)
+    baseline <- data.frame(parentId = row(X)[X == 1], covariateId = col(X)[X == 1], covariateValue = 1)
+    copies <- merge(outcomes[, c("rowId", "parentId")], baseline)[, c("rowId", "covariateId", "covariateValue")]
+    data <- list(parent = convertToCyclopsData(outcomes, copies[0, ], modelType = "plr", quiet = TRUE,
+                                               parentCovariates = baseline),
+                 copied = convertToCyclopsData(outcomes, copies, modelType = "plr", quiet = TRUE),
+                 mixed = convertToCyclopsData(outcomes, copies[copies$covariateId == 3, ], modelType = "plr", quiet = TRUE,
+                                              parentCovariates = baseline[baseline$covariateId != 3, ]))
+    prior <- createPrior("laplace", variance = 5.0, exclude = c(0, 1))
+    fit <- function(data, control) {
+        fitCyclopsModel(data, prior = prior, startingCoefficients = c(-0.9, -21, 2.5, 0, 0),
+                        fixedCoefficients = c(FALSE, TRUE, FALSE, FALSE, FALSE), forceNewObject = TRUE, warnings = FALSE,
+                        control = control)
+    }
+    fits <- lapply(data, fit, control = createControl(algorithm = "newton", convergenceType = "gap", tolerance = 1e-8,
+                                                      maxIterations = 30, mergeDuplicates = FALSE, noiseLevel = "silent"))
+    ccd <- fit(data$copied, createControl(algorithm = "ccd", convergenceType = "kkt", tolerance = 1e-8,
+                                          maxIterations = 50000, mergeDuplicates = FALSE, noiseLevel = "silent"))
+    for (f in fits) {
+        expect_equal(f$return_flag, "SUCCESS")
+        expect_gt(f$convergence$rankDeficientFaceRounds, 0)
+        expect_lt(f$convergence$faceRounds, 50)
+        expect_equal(f$convergence$fallbacks, 0)
+        expect_lte(objective(f) - objective(ccd), 1e-6 + 1e-9 * abs(objective(ccd)))
+    }
+    # The objective is almost flat along x1 - x2 (curvature ~7e-9), so compare x1 + x2, not each one
+    for (form in c("parent", "mixed")) {
+        expect_equal(fits[[form]]$convergence$faceRounds, fits$copied$convergence$faceRounds)
+        expect_equal(objective(fits[[form]]), objective(fits$copied), tolerance = 1e-12)
+        expect_equal(fits[[form]]$log_likelihood, fits$copied$log_likelihood, tolerance = 1e-12)
+        expect_equal(sum(coef(fits[[form]])[3:4]), sum(coef(fits$copied)[3:4]), tolerance = 1e-10)
+    }
+})

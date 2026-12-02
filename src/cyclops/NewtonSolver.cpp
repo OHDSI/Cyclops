@@ -1190,11 +1190,12 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 			const double noiseFactor = std::max(
 				1e-13, 4.0 * static_cast<double>(mOrd) * std::numeric_limits<double>::epsilon());
 			const double subnormalFloor = std::numeric_limits<double>::min();
-			// When d exceeds maxSubspaceDim (massively rank-deficient face), stay inside 24 w^2 memory by testing
-			// only the 1D projected ray direction u = rN / ||rN|| instead of forming an m x d matrix.
-			if (static_cast<size_t>(d) > maxSubspaceDim) {
+			// 1D probe along rN = N * gN in O(m^2) time and O(m) memory:
+			// - For d == 1, this resolves the entire 1D null space without panel GEMM or eigendecomposition.
+			// - For d > maxSubspaceDim, this stays within the 24 w^2 memory budget.
+			if (d == 1 || static_cast<size_t>(d) > maxSubspaceDim) {
 				const Eigen::VectorXd rN = N * gN;
-				const double rNNorm = rN.norm();
+				const double rNNorm = rN.stableNorm();
 				if (rNNorm > 0.0 && std::isfinite(rNNorm)) {
 					const Eigen::VectorXd u = rN / rNNorm;
 					Eigen::VectorXd Hu = Eigen::VectorXd::Zero(mOrd);
@@ -1202,10 +1203,10 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 					for (Eigen::Index b = 0; b < mOrd; ++b) {
 						const double ub = u(b);
 						if (ub == 0.0) continue;
-						const int cb = ord[static_cast<size_t>(b)];
+						const double* hCol = H.col(ord[static_cast<size_t>(b)]).data();
 						const double absUb = std::abs(ub);
 						for (Eigen::Index a = 0; a < mOrd; ++a) {
-							const double h = H(ord[static_cast<size_t>(a)], cb);
+							const double h = hCol[ord[static_cast<size_t>(a)]];
 							Hu(a) += h * ub;
 							absHu(a) += std::abs(h) * absUb;
 						}
@@ -1217,9 +1218,10 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 						const Eigen::VectorXd x0 = basisSolve(rOrd);
 						const double alpha = (u.dot(rOrd) - Hu.dot(x0)) / curv;
 						const Eigen::VectorXd x = x0 + alpha * u;
-						if (x.allFinite() && rOrd.dot(x) > 0.0) {
+						const bool valid = x.allFinite() && rOrd.dot(x) > 0.0;
+						if (valid || d == 1) {
 							isRay = false;
-							dzOrd = x;
+							dzOrd = valid ? x : xRange;
 							return;
 						}
 					}
@@ -1228,29 +1230,38 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 				dzOrd = rN;
 				return;
 			}
-			// Single column-major pass over H(ord, ord): gather each column of H once into L1-resident vectors,
-			// then accumulate H_S * N and |H_S| * |N| in O(m^2 d) time and O(m d) memory.
+			// H_S N and |H_S| |N| in panels of up to 64 columns (m/16 on smaller faces, so the panels stay within the
+			// memory budget), so the O(m^2 d) work runs as matrix products.
 			Eigen::MatrixXd HN_S = Eigen::MatrixXd::Zero(mOrd, d);
 			Eigen::MatrixXd absHN_S = Eigen::MatrixXd::Zero(mOrd, d);
-			Eigen::VectorXd hCol(mOrd);
-			Eigen::VectorXd absHCol(mOrd);
-			for (Eigen::Index b = 0; b < mOrd; ++b) {
-				const int cb = ord[static_cast<size_t>(b)];
-				for (Eigen::Index a = 0; a < mOrd; ++a) {
-					const double h = H(ord[static_cast<size_t>(a)], cb);
-					hCol(a) = h;
-					absHCol(a) = std::abs(h);
+			const Eigen::Index pw = std::max<Eigen::Index>(1, std::min<Eigen::Index>(64, mOrd / 16));
+			Eigen::MatrixXd Hp(mOrd, pw), Ap(mOrd, pw), Np(pw, d);
+			for (Eigen::Index b0 = 0; b0 < mOrd; b0 += pw) {
+				const Eigen::Index pp = std::min(pw, mOrd - b0);
+				for (Eigen::Index j = 0; j < pp; ++j) {
+					const double* hCol = H.col(ord[static_cast<size_t>(b0 + j)]).data();
+					for (Eigen::Index a = 0; a < mOrd; ++a) {
+						const double h = hCol[ord[static_cast<size_t>(a)]];
+						Hp(a, j) = h;
+						Ap(a, j) = std::abs(h);
+					}
 				}
-				for (Eigen::Index col = 0; col < d; ++col) {
-					const double nb = N(b, col);
-					if (nb == 0.0) continue;
-					HN_S.col(col).noalias() += nb * hCol;
-					absHN_S.col(col).noalias() += std::abs(nb) * absHCol;
-				}
+				HN_S.noalias() += Hp.leftCols(pp) * N.middleRows(b0, pp);
+				Np.topRows(pp) = N.middleRows(b0, pp).cwiseAbs();
+				absHN_S.noalias() += Ap.leftCols(pp) * Np.topRows(pp);
 			}
+			Hp.resize(0, 0);
+			Ap.resize(0, 0);
 			Eigen::MatrixXd HN = N.transpose() * HN_S;
 			HN = 0.5 * (HN + HN.transpose().eval());
-			const Eigen::MatrixXd absHN = N.cwiseAbs().transpose() * absHN_S;
+			// |N|' (|H_S| |N|) by row blocks, so |N| is never formed as an m x d temporary
+			Eigen::MatrixXd absHN = Eigen::MatrixXd::Zero(d, d);
+			for (Eigen::Index b0 = 0; b0 < mOrd; b0 += pw) {
+				const Eigen::Index pp = std::min(pw, mOrd - b0);
+				Np.topRows(pp) = N.middleRows(b0, pp).cwiseAbs();
+				absHN.noalias() += Np.topRows(pp).transpose() * absHN_S.middleRows(b0, pp);
+			}
+			Np.resize(0, 0);
 			absHN_S.resize(0, 0); // release before eigensolve so peak memory stays strictly within 24 w^2
 			if (!HN.allFinite() || !absHN.allFinite()) {
 				isRay = true;
