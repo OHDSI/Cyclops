@@ -136,11 +136,14 @@ bool CyclicCoordinateDescent::dualGap(NewtonContext& context, double* gap) {
 	if (!modelSpecifics.dualObjective(context.F, context.lambda, context.lowerBound, beta, context.dualIntercept, &dual)) {
 		return false;
 	}
-	double penalty = 0.0;
+	double penalty = 0.0, penaltyComp = 0.0;
 	for (size_t i = 0; i < context.F.size(); ++i) {
-		penalty += context.lambda[i] * std::abs(beta[i]);
+		const double term = context.lambda[i] * std::abs(beta[i]);
+		const double next = penalty + term;
+		penaltyComp += (std::abs(penalty) >= std::abs(term)) ? (penalty - next) + term : (term - next) + penalty;
+		penalty = next;
 	}
-	const double primal = -getLogLikelihood() + penalty;
+	const double primal = -getLogLikelihood() + (penalty + penaltyComp);
 	// with an allowance for the rounding of the two sums, 64 eps (|primal| + |dual|) (the dual's sum is compensated);
 	// a gap within (64 + sqrt(n)) eps (|primal| + |dual|) is at the floor a smaller tau_eff cannot reach (n rows)
 	const double scale = std::numeric_limits<double>::epsilon() * (std::abs(primal) + std::abs(dual));
@@ -1897,7 +1900,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				(std::isfinite(convergenceReport.lambda2Half) ? convergenceReport.lambda2Half : gHat));
 			// "gap" from the defaults of "auto": past a kkt stop the fit met the kkt test that "kkt" stops on, so it ends
 			// as at that stop, certified when a certificate holds at the coefficients returned
-			if (kktGuided && gapFromDefaults && kktStops >= 1) {
+			if (kktGuided && gapFromDefaults && kktStops >= 1 && !(context.allStrong && std::isnan(R))) {
 				if (dual && gap >= -context.dualFloor && std::abs(gap) <= context.tauEff) {
 					finish(SUCCESS, "dual", gap);
 				} else if (context.allStrong && R <= context.tauEff) {
@@ -1959,6 +1962,8 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				lastStep.assign(J, 0.0);
 				flipCount.assign(J, 0);
 				decreases.clear();
+				bestKkt = std::numeric_limits<double>::infinity();
+				bestKktAtCheck = NAN;
 			}
 			nextCycleFull = true;
 			cyclesSinceFull = 0;
@@ -2039,7 +2044,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 			// the tightened kkt tolerance is a projection, and below the rounding floor of the kkt criterion (which grows
 			// with the rows) it is never reached, so a check that waits for it alone never comes. Each check is a pass
 			// over the data, one per doubling of the work: at most log2 of the fit's sweeps in all
-			const bool workCheck = !kktDone && kktStops >= 1 && (context.dualEligible || context.allStrong) &&
+			const bool workCheck = !kktDone && !stepsLimited && kktStops >= 1 && (context.dualEligible || context.allStrong) &&
 				totalCycles >= 2.0 * cyclesAtKktStop;
 			if (kktDone || workCheck) {
 				if (kktDone && lastReturnFlag != SUCCESS) { // ill-conditioned: as under "kkt"
@@ -2049,7 +2054,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				if (kktDone) ++kktStops;
 				// a check on the work at which the kkt criterion reached no new low since the last check: coordinate
 				// descent made no progress over the work since then, however slowly it converges (it would set new lows)
-				const bool noProgress = workCheck && !(bestKkt < bestKktAtCheck);
+				const bool noProgress = workCheck && std::isfinite(bestKktAtCheck) && !(bestKkt < bestKktAtCheck);
 				bestKktAtCheck = bestKkt;
 				// the work of the last decade of the kkt tolerance (the first stop: four decades from the start; a check on
 				// the work: the work since the last check, a decade or less)
@@ -2107,24 +2112,28 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				// If R overflowed to +Inf on a bounded fit (e.g. huge normal variance), tighten kktTolerance until the
 				// floor rather than entering a curvature-less legacyCertify loop
 				if (context.allStrong && context.bounded && std::isinf(bound)) {
-					if (kktTolerance <= 1e-12 || !affordable(2.0 * decadeCycles)) {
+					if (noProgress || (kktDone && kktTolerance <= 1e-12) || !affordable(2.0 * decadeCycles)) {
 						finish(SUCCESS, "none", estimate);
 						break;
 					}
-					kktTolerance = std::max(std::min(kktTolerance, kktNow) * 1e-2, 1e-12);
-					kktConsecutive = 0;
-					interceptFloor = std::min(interceptFloor, kktTolerance);
+					if (kktDone) {
+						kktTolerance = std::max(std::min(kktTolerance, kktNow) * 1e-2, 1e-12);
+						kktConsecutive = 0;
+						interceptFloor = std::min(interceptFloor, kktTolerance);
+					}
 					continue;
 				}
 				// (the kkt tolerance tightens from the criterion, so it falls tenfold between stops, except at its floor; at a
 				// check on the work without progress, the criterion sits at its own floor)
-				if (std::isfinite(bound) && std::isfinite(lastBound) && bound > 0.5 * lastBound &&
-						(noProgress || kktNow <= 0.1 * lastStopKkt || kktTolerance <= 1e-12)) {
-					finish(SUCCESS, "none", bound);
-					break;
+				if (std::isfinite(bound) && std::isfinite(lastBound) && bound > 0.5 * lastBound) {
+					if (noProgress || kktNow <= 0.1 * lastStopKkt || (kktDone && kktTolerance <= 1e-12)) {
+						finish(SUCCESS, "none", bound);
+						break;
+					}
+				} else {
+					lastBound = bound;
+					lastStopKkt = kktNow;
 				}
-				lastBound = bound;
-				lastStopKkt = kktNow;
 				// (R falls with the square of the kkt criterion, the duality gap about in step with it)
 				const double decades = (std::isfinite(bound) && bound > context.tauEff) ?
 					std::max(1.0, std::ceil(std::log10(bound / context.tauEff) / (context.dualEligible ? 1.0 : 2.0))) : 1.0;

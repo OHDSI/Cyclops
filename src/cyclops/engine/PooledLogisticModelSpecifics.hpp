@@ -1404,12 +1404,13 @@ public:
         std::vector<double> dots(F.size());
         for (size_t p = 0; p < F.size(); ++p) {
             const int s = slotOf[F[p]];
-            double dot = 0.0;
+            double dot = 0.0, dotComp = 0.0;
             for (GenericIterator<RealType> it(hX, F[p]); it; ++it) { // stored entries (at a parent's first subject)
                 const size_t i = it.index();
                 const double sum = !parents ? m[i * S + s] : (isParent[F[p]] ? mP[parentIndex(i) * S + s] : m0[i]);
-                dot += static_cast<double>(it.value()) * sum;
+                addCompensated(dot, dotComp, static_cast<double>(it.value()) * sum);
             }
+            dot += dotComp;
             if (!std::isfinite(dot)) return false;
             dots[p] = dot;
             const double lb = boundOf(p);
@@ -1440,7 +1441,8 @@ public:
         double best = -std::numeric_limits<double>::infinity();
         bool ok = false;
         double candidate = NAN;
-        if (evaluateAt(sActive, &candidate)) {
+        const double sAct = (sActive < 1.0) ? std::nextafter(sActive, 0.0) : sActive;
+        if (evaluateAt(sAct, &candidate)) {
             best = candidate;
             ok = true;
         }

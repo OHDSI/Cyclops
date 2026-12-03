@@ -595,6 +595,30 @@ test_that("a bounded fit whose kkt criterion floors above its tightened toleranc
         expect_lt(fit$convergence$cycles, 200)
         expect_true(all(coef(fit)[-1] >= 0))
     }
+
+    # Unreachable tight tolerance at the kkt rounding floor exits cleanly via workCheck + noProgress
+    fitTight <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE,
+                                prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                                control = createControl(convergenceType = "gap", tolerance = 1e-13,
+                                                        maxIterations = 500, noiseLevel = "silent"))
+    expect_equal(fitTight$return_flag, "SUCCESS")
+    expect_equal(fitTight$convergence$certificate, "none")
+    expect_lt(fitTight$convergence$cycles, 500)
+    expect_gte(fitTight$convergence$gapEstimate, 0)
+    expect_lt(fitTight$convergence$gapEstimate, 1e-6)
+
+    # Under default control, hitting maxIterations after the first kkt stop still returns SUCCESS (not MAX_ITERATIONS),
+    # whereas hitting maxIterations before the first kkt stop still returns MAX_ITERATIONS
+    fitEarly <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE,
+                                prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                                control = createControl(maxIterations = 5, noiseLevel = "silent"))
+    expect_equal(fitEarly$return_flag, "MAX_ITERATIONS")
+    fitMid <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE,
+                              prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                              control = createControl(maxIterations = 20, noiseLevel = "silent"))
+    expect_equal(fitMid$return_flag, "SUCCESS")
+    expect_true(all(is.finite(coef(fitMid))))
+    expect_true(all(coef(fitMid)[-1] >= 0))
 })
 
 test_that("a correct lr fit on many rows has a nonnegative duality gap and is certified", {
@@ -611,6 +635,62 @@ test_that("a correct lr fit on many rows has a nonnegative duality gap and is ce
         expect_equal(fit$convergence$certificate, "dual")
         expect_gte(fit$convergence$gapEstimate, 0)
     }
+
+    # Outcome-sorted rows (cases before controls) + large positive offset on a subset of cases:
+    # single-pass cancellation-free logLik + compensated dualObjective dots keep the duality gap >= 0 and certified
+    set.seed(707)
+    nOff <- 2000
+    xOff <- matrix(rbinom(nOff * 6, 1, 0.3), nOff, 6)
+    yOff <- rbinom(nOff, 1, plogis(-0.5 + drop(xOff[, 1:3] %*% c(0.7, -0.6, 0.5))))
+    ord <- order(yOff, decreasing = TRUE)
+    xOff <- xOff[ord, , drop = FALSE]
+    yOff <- yOff[ord]
+    off <- ifelse(seq_len(nOff) <= 200 & yOff == 1, 1000, 0)
+    nzOff <- which(xOff != 0, arr.ind = TRUE)
+    cdOff <- convertToCyclopsData(data.frame(rowId = seq_len(nOff), y = yOff, offset = off),
+                                  data.frame(rowId = nzOff[, 1], covariateId = nzOff[, 2], covariateValue = 1),
+                                  modelType = "lr", addIntercept = TRUE, quiet = TRUE)
+    fitOff <- fitCyclopsModel(cdOff, forceNewObject = TRUE, warnings = FALSE,
+                              prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                              control = createControl(noiseLevel = "silent"))
+    expect_equal(fitOff$return_flag, "SUCCESS")
+    expect_equal(fitOff$convergence$certificate, "dual")
+    expect_gte(fitOff$convergence$gapEstimate, 0)
+})
+
+test_that("workCheck does not abort actively converging warm-started bounded fits or huge-variance normal bounds", {
+    # Regression test: when kktTolerance is already clamped to 1e-12 after kktStops == 1 on a warm-started collinear fit,
+    # an intermediate workCheck (kktDone == FALSE) must not treat kktTolerance <= 1e-12 as having reached the floor
+    withr::local_seed(123, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    n <- 2000
+    z <- rnorm(n)
+    x <- cbind(z + rnorm(n, 0, 0.02), z + rnorm(n, 0, 0.02))
+    y <- rbinom(n, 1, plogis(-0.5 + x[, 1] + x[, 2]))
+    data <- createCyclopsData(y ~ x, modelType = "lr")
+    prior <- createPrior("laplace", variance = 100, lowerBound = 0)
+    fitWarm <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE, prior = prior,
+                               control = createControl(convergenceType = "kkt", tolerance = 1e-6,
+                                                       maxIterations = 20000, noiseLevel = "silent"))
+    fitTight <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE, prior = prior,
+                                startingCoefficients = coef(fitWarm),
+                                control = createControl(convergenceType = "gap", tolerance = 1e-10,
+                                                        maxIterations = 20000, noiseLevel = "silent"))
+    expect_equal(fitTight$return_flag, "SUCCESS")
+    expect_equal(fitTight$convergence$certificate, "dual")
+    expect_lte(fitTight$convergence$gapEstimate, fitTight$convergence$tauEff)
+    expect_gt(fitTight$convergence$dualChecks, 2)
+    expect_true(all(coef(fitTight)[-1] >= 0))
+
+    # Bounded lr with all-strong normal prior whose variance overflows R to +Inf tightens kktTolerance cleanly to floor
+    dataScaled <- createCyclopsData(y ~ I(1e18 * x[, 1]), modelType = "lr")
+    fitInfR <- fitCyclopsModel(dataScaled, forceNewObject = TRUE, warnings = FALSE,
+                               prior = createPrior("normal", variance = 1e308, forceIntercept = TRUE, lowerBound = 0),
+                               control = createControl(convergenceType = "gap", tolerance = 1e-8,
+                                                       noiseLevel = "silent"))
+    expect_equal(fitInfR$return_flag, "SUCCESS")
+    expect_equal(fitInfR$convergence$certificate, "none")
+    expect_true(is.infinite(fitInfR$convergence$R))
+    expect_true(all(coef(fitInfR)[-1] >= 0))
 })
 
 test_that("lower bounds are validated", {

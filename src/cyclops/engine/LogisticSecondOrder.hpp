@@ -207,7 +207,11 @@ bool ModelSpecifics<BaseModel,RealType>::dualObjective(const std::vector<int>& F
 	};
 	std::vector<double> dots(F.size());
 	for (size_t i = 0; i < F.size(); ++i) {
-		const double dot = lrColumnDot(F[i], a, false);
+		double dot = 0.0, dotComp = 0.0;
+		for (GenericIterator<RealType> it(hX, F[i]); it; ++it) {
+			grouped::addCompensated(dot, dotComp, static_cast<double>(it.value()) * a[it.index()]);
+		}
+		dot += dotComp;
 		if (!std::isfinite(dot)) return false;
 		dots[i] = dot;
 		const double lb = boundOf(i);
@@ -239,7 +243,8 @@ bool ModelSpecifics<BaseModel,RealType>::dualObjective(const std::vector<int>& F
 	double best = -std::numeric_limits<double>::infinity();
 	bool ok = false;
 	double candidate = NAN;
-	if (evaluateAt(sActive, &candidate)) {
+	const double sAct = (sActive < 1.0) ? std::nextafter(sActive, 0.0) : sActive;
+	if (evaluateAt(sAct, &candidate)) {
 		best = candidate;
 		ok = true;
 	}
