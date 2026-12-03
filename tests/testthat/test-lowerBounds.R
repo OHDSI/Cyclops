@@ -1,7 +1,7 @@
 library("testthat")
 library("survival")
 
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 # Logistic data whose unconstrained L1 fit has negative coefficients
 simulateBounded <- function(n = 500, p = 12, seed = 2) {
@@ -486,6 +486,216 @@ test_that("separated unpenalized covariates, strong-convexity R, weak normal, pl
     expect_equal(fitLs$return_flag, "SUCCESS")
     expect_true(all(coef(fitLs) >= 0))
     expect_equal(unname(coef(fitLs)[1]), 0)
+})
+
+test_that("bounded Laplace and strong-convexity fits certify under default control beyond the 1e6 work floor", {
+    # Matches the scale (> 1e6 entries read per certification decade) where the default 10% budget
+    # previously left bounded Laplace fits uncertified after 1 dual check (issue #133).
+    set.seed(1)
+    n <- 3000
+    p <- 60
+    subjects <- data.frame(rowId = 1:n, entry = 1, exit = sample(1:5, n, TRUE))
+    x <- matrix(rbinom(n * p, 1, 0.3), n, p)
+    subjects$y <- rbinom(n, 1, plogis(-1 + drop(x[, 1:6] %*% c(-1, 0.8, -0.7, 0.6, -0.5, 0.5))))
+    nz <- which(x != 0, arr.ind = TRUE)
+    covs <- data.frame(rowId = nz[, 1], covariateId = nz[, 2], covariateValue = 1)
+    plr <- convertToCyclopsData(subjects, covs, modelType = "plr", quiet = TRUE)
+
+    fitPlr <- function(lowerBound, ...) {
+        fitCyclopsModel(plr, forceNewObject = TRUE, warnings = FALSE,
+                        prior = createPrior("laplace", variance = 0.5, lowerBound = lowerBound),
+                        control = createControl(noiseLevel = "silent", ...))
+    }
+
+    # Active lower bound (0) on plr under default control certifies by duality gap
+    f0 <- fitPlr(0)
+    expect_equal(f0$return_flag, "SUCCESS")
+    expect_equal(f0$algorithm, "ccd")
+    expect_equal(f0$convergence$certificate, "dual")
+    expect_true(f0$convergence$certified)
+    expect_lte(f0$convergence$gapEstimate, f0$convergence$tauEff)
+    expect_gte(f0$convergence$gapEstimate, 0)
+    expect_true(all(coef(f0)[-1] >= 0))
+    expect_true(sum(coef(f0)[-1] == 0) >= 10)
+
+    # Inactive bound (-10 on covariate 1) also certifies and agrees with the unconstrained fit
+    fFree <- fitPlr(NULL)
+    fInactive <- fitPlr(c(-Inf, -10, rep(-Inf, p - 1)))
+    expect_equal(fInactive$return_flag, "SUCCESS")
+    expect_equal(fInactive$convergence$certificate, "dual")
+    expect_true(fInactive$convergence$certified)
+    expect_lte(fInactive$convergence$gapEstimate, fInactive$convergence$tauEff)
+    expect_equal(coef(fInactive), coef(fFree), tolerance = 1e-4)
+
+    # Plain lr on expanded rows: default control certifies bounded Laplace ("dual") and bounded
+    # normal with forceIntercept ("R"), while bounded elastic-net with a free intercept stops uncertified
+    long <- convertToLongOutcome(subjects)
+    person <- long$rowId
+    long$rowId <- seq_len(nrow(long))
+    xLong <- x[person, , drop = FALSE]
+    nzLong <- which(xLong != 0, arr.ind = TRUE)
+    lr <- convertToCyclopsData(long[, c("rowId", "y")],
+                               data.frame(rowId = nzLong[, 1], covariateId = nzLong[, 2], covariateValue = 1),
+                               modelType = "lr", quiet = TRUE)
+
+    fLr <- fitCyclopsModel(lr, forceNewObject = TRUE, warnings = FALSE,
+                           prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                           control = createControl(noiseLevel = "silent"))
+    expect_equal(fLr$return_flag, "SUCCESS")
+    expect_equal(fLr$convergence$certificate, "dual")
+    expect_true(fLr$convergence$certified)
+    expect_lte(fLr$convergence$gapEstimate, fLr$convergence$tauEff)
+    expect_equal(coef(fLr), coef(f0), tolerance = 1e-4)
+
+    fLrR <- fitCyclopsModel(lr, forceNewObject = TRUE, warnings = FALSE,
+                            prior = createPrior("normal", variance = 1, forceIntercept = TRUE, lowerBound = 0),
+                            control = createControl(noiseLevel = "silent"))
+    expect_equal(fLrR$return_flag, "SUCCESS")
+    expect_equal(fLrR$convergence$certificate, "R")
+    expect_true(fLrR$convergence$certified)
+    expect_lte(fLrR$convergence$gapEstimate, fLrR$convergence$tauEff)
+    expect_true(all(coef(fLrR)[-1] >= 0))
+
+    fLrEn <- fitCyclopsModel(lr, forceNewObject = TRUE, warnings = FALSE,
+                             prior = createPrior("elasticnet", variance = 0.5, laplaceFraction = 0.5, lowerBound = 0),
+                             control = createControl(noiseLevel = "silent"))
+    expect_equal(fLrEn$return_flag, "SUCCESS")
+    expect_equal(fLrEn$convergence$certificate, "none")
+    expect_false(fLrEn$convergence$certified)
+    expect_true(all(coef(fLrEn)[-1] >= 0))
+
+    # Cross-validation under default control certifies the final bounded Laplace fit
+    fCv <- fitCyclopsModel(plr, forceNewObject = TRUE, warnings = FALSE,
+                           prior = createPrior("laplace", exclude = 0, useCrossValidation = TRUE, lowerBound = 0),
+                           control = createControl(noiseLevel = "silent", cvType = "auto",
+                                                   fold = 3, cvRepetitions = 1, seed = 1))
+    expect_equal(fCv$return_flag, "SUCCESS")
+    expect_equal(fCv$convergence$certificate, "dual")
+    expect_true(fCv$convergence$certified)
+    expect_true(all(coef(fCv)[-1] >= 0))
+})
+
+test_that("a bounded fit whose kkt criterion floors above its tightened tolerance is still certified", {
+    # 300,000 rows of 5 binary covariates: rounding keeps the kkt criterion near 1e-9, below which the tolerance tightened
+    # after the first kkt stop never falls; the check on the work (when it has doubled) certifies the gap instead of the
+    # fit running to the iteration limit (PR #134 review, finding 1)
+    withr::local_seed(3, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    n <- 3e5
+    x <- matrix(rbinom(n * 5, 1, 0.3), n, 5)
+    y <- rbinom(n, 1, plogis(-1 + drop(x %*% c(0.5, -0.4, 0.3, 0, 0))))
+    data <- createCyclopsData(y ~ x, modelType = "lr")
+    for (convergenceType in c("auto", "gap")) {
+        control <- if (convergenceType == "auto") createControl(noiseLevel = "silent") else
+            createControl(convergenceType = "gap", noiseLevel = "silent")
+        fit <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE, control = control,
+                               prior = createPrior("laplace", variance = 0.5, lowerBound = 0))
+        expect_equal(fit$return_flag, "SUCCESS")
+        expect_equal(fit$convergence$certificate, "dual")
+        expect_lte(fit$convergence$gapEstimate, fit$convergence$tauEff)
+        expect_lt(fit$convergence$cycles, 200)
+        expect_true(all(coef(fit)[-1] >= 0))
+    }
+
+    # Unreachable tight tolerance at the kkt rounding floor exits cleanly via workCheck + noProgress
+    fitTight <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE,
+                                prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                                control = createControl(convergenceType = "gap", tolerance = 1e-13,
+                                                        maxIterations = 500, noiseLevel = "silent"))
+    expect_equal(fitTight$return_flag, "SUCCESS")
+    expect_equal(fitTight$convergence$certificate, "none")
+    expect_lt(fitTight$convergence$cycles, 500)
+    expect_gte(fitTight$convergence$gapEstimate, 0)
+    expect_lt(fitTight$convergence$gapEstimate, 1e-6)
+
+    # Under default control, hitting maxIterations after the first kkt stop still returns SUCCESS (not MAX_ITERATIONS),
+    # whereas hitting maxIterations before the first kkt stop still returns MAX_ITERATIONS
+    fitEarly <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE,
+                                prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                                control = createControl(maxIterations = 5, noiseLevel = "silent"))
+    expect_equal(fitEarly$return_flag, "MAX_ITERATIONS")
+    fitMid <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE,
+                              prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                              control = createControl(maxIterations = 20, noiseLevel = "silent"))
+    expect_equal(fitMid$return_flag, "SUCCESS")
+    expect_true(all(is.finite(coef(fitMid))))
+    expect_true(all(coef(fitMid)[-1] >= 0))
+})
+
+test_that("a correct lr fit on many rows has a nonnegative duality gap and is certified", {
+    # a plain sum of the log likelihood over 200,000 rows rounded by more than the gap's rounding floor: the gap came out
+    # at -8e-8 on one platform, which the negative-gap guard rejects (PR #134 review, finding 2)
+    withr::local_seed(666, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    sim <- simulateCyclopsData(nstrata = 1, nrows = 2e5, ncovars = 5, model = "logistic")
+    data <- convertToCyclopsData(sim$outcomes, sim$covariates, modelType = "lr", addIntercept = TRUE, quiet = TRUE)
+    for (lowerBound in list(NULL, c(-Inf, rep(0, 5)))) {
+        fit <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE, control = createControl(noiseLevel = "silent"),
+                               prior = createPrior("laplace", variance = 0.2330786, exclude = "(Intercept)",
+                                                   lowerBound = lowerBound))
+        expect_equal(fit$return_flag, "SUCCESS")
+        expect_equal(fit$convergence$certificate, "dual")
+        expect_gte(fit$convergence$gapEstimate, 0)
+    }
+
+    # Outcome-sorted rows (cases before controls) + large positive offset on a subset of cases:
+    # single-pass cancellation-free logLik + compensated dualObjective dots keep the duality gap >= 0 and certified
+    set.seed(707)
+    nOff <- 2000
+    xOff <- matrix(rbinom(nOff * 6, 1, 0.3), nOff, 6)
+    yOff <- rbinom(nOff, 1, plogis(-0.5 + drop(xOff[, 1:3] %*% c(0.7, -0.6, 0.5))))
+    ord <- order(yOff, decreasing = TRUE)
+    xOff <- xOff[ord, , drop = FALSE]
+    yOff <- yOff[ord]
+    off <- ifelse(seq_len(nOff) <= 200 & yOff == 1, 1000, 0)
+    nzOff <- which(xOff != 0, arr.ind = TRUE)
+    cdOff <- convertToCyclopsData(data.frame(rowId = seq_len(nOff), y = yOff, offset = off),
+                                  data.frame(rowId = nzOff[, 1], covariateId = nzOff[, 2], covariateValue = 1),
+                                  modelType = "lr", addIntercept = TRUE, quiet = TRUE)
+    fitOff <- fitCyclopsModel(cdOff, forceNewObject = TRUE, warnings = FALSE,
+                              prior = createPrior("laplace", variance = 0.5, lowerBound = 0),
+                              control = createControl(noiseLevel = "silent"))
+    expect_equal(fitOff$return_flag, "SUCCESS")
+    expect_equal(fitOff$convergence$certificate, "dual")
+    expect_gte(fitOff$convergence$gapEstimate, 0)
+})
+
+test_that("workCheck does not abort actively converging warm-started bounded fits or huge-variance normal bounds", {
+    # Regression test: when kktTolerance is already clamped to 1e-12 after kktStops == 1 on a warm-started collinear fit,
+    # an intermediate workCheck (kktDone == FALSE) must not treat kktTolerance <= 1e-12 as having reached the floor
+    withr::local_seed(123, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    n <- 2000
+    z <- rnorm(n)
+    x <- cbind(z + rnorm(n, 0, 0.02), z + rnorm(n, 0, 0.02))
+    y <- rbinom(n, 1, plogis(-0.5 + x[, 1] + x[, 2]))
+    data <- createCyclopsData(y ~ x, modelType = "lr")
+    prior <- createPrior("laplace", variance = 100, lowerBound = 0)
+    fitWarm <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE, prior = prior,
+                               control = createControl(convergenceType = "kkt", tolerance = 1e-6,
+                                                       maxIterations = 20000, noiseLevel = "silent"))
+    fitTight <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE, prior = prior,
+                                startingCoefficients = coef(fitWarm),
+                                control = createControl(convergenceType = "gap", tolerance = 1e-10,
+                                                        maxIterations = 20000, noiseLevel = "silent"))
+    expect_equal(fitTight$return_flag, "SUCCESS")
+    expect_equal(fitTight$convergence$certificate, "dual")
+    expect_lte(fitTight$convergence$gapEstimate, fitTight$convergence$tauEff)
+    expect_gt(fitTight$convergence$dualChecks, 2)
+    expect_true(all(coef(fitTight)[-1] >= 0))
+
+    # Bounded lr with all-strong normal prior whose variance overflows R to +Inf tightens kktTolerance cleanly to floor
+    # (two moderately collinear active covariates scaled by 1e18 keep |g| ~ 1e7 at kkt = 1e-12 across all libms/CPUs)
+    withr::local_seed(1, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    zInf <- rnorm(n)
+    xInf <- cbind(zInf + rnorm(n, 0, 0.1), zInf + rnorm(n, 0, 0.1))
+    yInf <- rbinom(n, 1, plogis(-0.5 + xInf[, 1] + xInf[, 2]))
+    dataScaled <- createCyclopsData(yInf ~ I(1e18 * xInf), modelType = "lr")
+    fitInfR <- fitCyclopsModel(dataScaled, forceNewObject = TRUE, warnings = FALSE,
+                               prior = createPrior("normal", variance = 1e308, forceIntercept = TRUE, lowerBound = 0),
+                               control = createControl(convergenceType = "gap", tolerance = 1e-8,
+                                                       noiseLevel = "silent"))
+    expect_equal(fitInfR$return_flag, "SUCCESS")
+    expect_equal(fitInfR$convergence$certificate, "none")
+    expect_true(is.infinite(fitInfR$convergence$R))
+    expect_true(all(coef(fitInfR)[-1] >= 0))
 })
 
 test_that("lower bounds are validated", {

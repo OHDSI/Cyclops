@@ -330,7 +330,7 @@ test_that("plr cross-validates as lr on the expanded rows under the legacy fitte
 test_that("plr merges duplicate columns and runs the Zhang-Oles criterion as lr on the expanded rows", {
     pair <- expandedPair(duplicate = TRUE)
     merged <- fitBoth(pair, createPrior("laplace", variance = 1, exclude = pair$exclude),
-                      createControl(algorithm = "newton", noiseLevel = "silent"))
+                      createControl(algorithm = "newton", plrCostModel = "lr", noiseLevel = "silent"))
     expect_equal(unname(coef(merged$plr)), unname(coef(merged$lr)), tolerance = 1E-10)
     expect_equal(unname(coef(merged$plr)[c("1", "50")]), c(coef(merged$lr)[["1"]], 0), tolerance = 1E-10)
     zhang <- fitBoth(expandedPair(), createPrior("normal", variance = 0.5, exclude = pair$exclude),

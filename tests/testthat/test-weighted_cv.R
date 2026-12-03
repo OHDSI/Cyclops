@@ -1,5 +1,5 @@
 library(testthat)
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 test_that("Logistic regression with cross-validation", {
     skip_on_cran()

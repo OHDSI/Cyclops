@@ -858,14 +858,13 @@ print.cyclopsFit <- function(x, show.call=TRUE ,...) {
 #'                              \code{"newton"}. \code{"gap"} stops when a certified bound on the distance to the
 #'                              optimum of the log posterior is below \code{tolerance}; it needs a model with
 #'                              second-order kernels (so far \code{"cox"}, \code{"cox_counting"}, \code{"cpr"}, \code{"sccs"},
-#'                              \code{"clr"}, \code{"lr"} and \code{"plr"} with the logit link, in double precision on the CPU) and normal, Laplace or no priors; with Laplace priors the stop is an
-#'                              estimate rather than a certified bound. For logistic regression, coordinate descent
-#'                              under \code{"gap"} (\code{"ccd"}, and \code{"auto"} with a prior that has no L1 part)
+#'                              \code{"clr"}, \code{"lr"} and \code{"plr"} with the logit link, in double precision on the CPU) and normal, Laplace, elastic-net or no priors (Laplace logistic fits are certified by the duality gap and fits with a normal part on every free coefficient by the strong-convexity bound; other L1 fits stop on an estimate rather than a certified bound). For logistic regression, coordinate descent
+#'                              under \code{"gap"} (\code{"ccd"}, \code{"auto"} with a prior that has no L1 part, and \code{"auto"} with lower bounds)
 #'                              runs as under \code{"kkt"} with \code{fitter = "super"}, and its \code{"kkt"} stop
 #'                              (1e-4; 3e-3 in cross-validation folds of \code{"auto"}) triggers the certificate. When \code{"gap"} comes from the defaults of \code{"auto"}, certifying
-#'                              past that stop may cost a tenth of the fit's work (or about a millisecond); beyond
+#'                              past that stop may cost a tenth of the fit's work (or about a millisecond) when unbounded; beyond
 #'                              it the fit stops there, as coordinate descent does, with
-#'                              \code{fit$convergence$certificate = "none"} and the bound it has
+#'                              \code{fit$convergence$certificate = "none"} and the bound it has (cross-validation folds of \code{"auto"} stop at the \code{"kkt"} test without certifying, while bounded final fits with a duality-gap or strong-convexity certificate continue until certified)
 #' @param cvType						String: name of cross validation search.
 #' 													Option \code{"auto"} selects an auto-search following BBR.
 #' 													Option \code{"grid"} selects a grid-search cross validation
@@ -1181,9 +1180,10 @@ createControl <- function(maxIterations = NULL,
 #' \code{algorithm = "newton"}, \code{algorithm = "mm"} with \code{convergenceType = "gap"},
 #' \code{useKKTSwindle = TRUE}, GPU/CUDA devices, and synchronized cross-validation (\code{syncCV}) are errors.
 #' Convergence tests are one-sided at a bound: a coefficient at its bound is optimal when moving above the bound
-#' does not increase the log posterior (its right derivative is non-positive). Under the \code{"gap"} criterion,
+#' does not increase the log posterior (its right derivative is non-positive). Under the \code{"gap"} criterion (including default \code{algorithm = "auto"}),
 #' Laplace logistic fits are certified by the duality gap and fits with a normal part on every free coefficient by
-#' the strong-convexity bound; others stop uncertified, on the \code{"kkt"} test of coordinate descent (logistic
+#' the strong-convexity bound (for logistic regression, cross-validation search folds of default \code{"auto"} stop at the \code{"kkt"} test
+#' without certifying); others stop uncertified, on the \code{"kkt"} test of coordinate descent (logistic
 #' regression) or its estimate of the remaining decrease; so do fits whose unpenalized coefficient (the intercept)
 #' has a bound. The reported log prior is that of the prior without the bounds. A start below a bound starts at the
 #' bound; a coefficient fixed by \code{fixedCoefficients} keeps its value whatever its bound. When covariates are

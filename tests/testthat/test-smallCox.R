@@ -1,7 +1,7 @@
 library("testthat")
 library("survival")
 
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 test_that("Check very small Cox example with no ties, but with/without strata", {
     test <- read.table(header=T, sep = ",", text = "

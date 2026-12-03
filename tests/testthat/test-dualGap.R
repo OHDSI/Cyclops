@@ -63,7 +63,7 @@ test_that("a gap below what the duality gap can certify stops uncertified, not a
                                forceNewObject = TRUE, warnings = FALSE)
         expect_equal(fit$return_flag, "SUCCESS")
         expect_equal(fit$convergence$certificate, "none")
-        expect_lte(fit$convergence$dualChecks, 4)
+        expect_lte(fit$convergence$dualChecks, 5) # (ccd: one more when its work doubles before the next kkt stop)
         expect_lt(fit$convergence$gapEstimate, 1e-8) # the duality gap reached, an upper bound
     }
 })

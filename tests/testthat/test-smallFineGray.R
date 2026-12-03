@@ -2,7 +2,7 @@ library("testthat")
 library("survival")
 library("cmprsk")
 
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 test_that("Check that Cox fits only have 2 outcome identifies", {
 

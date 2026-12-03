@@ -913,3 +913,43 @@ def test_lower_bounds_atomic_set_prior_reuse_offset_and_profile():
     assert np.isfinite(ci.upper) and ci.upper > r2.coefficients[1]
     at_lower = m2.profile_likelihood(cid, np.array([ci.lower])).values[0]
     assert r2.log_likelihood - at_lower == pytest.approx(1.92072941, abs=1e-4)
+
+
+def test_lower_bound_default_control_certifies_large_laplace():
+    rng = np.random.default_rng(1)
+    n, p = 3500, 60
+    X = rng.binomial(1, 0.3, size=(n, p)).astype(float)
+    beta_true = np.array([-1.0, 0.8, -0.7, 0.6, -0.5, 0.5] + [0.0] * (p - 6))
+    y = rng.binomial(1, 1.0 / (1.0 + np.exp(-(-1.0 + X @ beta_true)))).astype(float)
+    data = CyclopsData.from_arrays(X, y, "lr", add_intercept=True)
+
+    # Default Control() (algorithm="auto" -> "gap"): bounded Laplace certifies via dual
+    res = CyclopsModel(data, prior=Prior("laplace", 0.5, lower_bound=0.0)).fit(
+        Control()
+    )
+    assert res.return_flag == "SUCCESS"
+    assert res.convergence["algorithm"] == "ccd"
+    assert res.convergence["certificate"] == "dual"
+    assert res.convergence["certified"] == 1.0
+    assert 0.0 <= res.convergence["gapEstimate"] <= res.convergence["tauEff"]
+    assert np.all(res.coefficients[1:] >= 0.0)
+
+    # Inactive bound also certifies and matches unconstrained default fit
+    free = CyclopsModel(data, prior=Prior("laplace", 0.5)).fit(Control())
+    inactive = CyclopsModel(
+        data,
+        prior=Prior("laplace", 0.5, lower_bound=[-np.inf, -10.0] + [-np.inf] * (p - 1)),
+    ).fit(Control())
+    assert inactive.convergence["certificate"] == "dual"
+    assert inactive.convergence["certified"] == 1.0
+    np.testing.assert_allclose(inactive.coefficients, free.coefficients, atol=1e-4)
+
+    # Bounded normal with force_intercept certifies via R under default Control()
+    res_r = CyclopsModel(
+        data, prior=Prior("normal", 1.0, force_intercept=True, lower_bound=0.0)
+    ).fit(Control())
+    assert res_r.return_flag == "SUCCESS"
+    assert res_r.convergence["certificate"] == "R"
+    assert res_r.convergence["certified"] == 1.0
+    assert 0.0 <= res_r.convergence["gapEstimate"] <= res_r.convergence["tauEff"]
+    assert np.all(res_r.coefficients[1:] >= 0.0)

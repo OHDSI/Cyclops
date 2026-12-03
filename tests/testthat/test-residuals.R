@@ -1,7 +1,7 @@
 library("testthat")
 library("survival")
 
-suppressWarnings(RNGversion("3.5.0"))
+suppressWarnings(withr::local_rng_version("3.5.0"))
 
 test_that("Check Schoenfeld residuals and PH test, no strata", {
     gfit <- coxph(Surv(futime, fustat) ~ age,

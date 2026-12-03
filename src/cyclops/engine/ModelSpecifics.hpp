@@ -755,47 +755,66 @@ double ModelSpecifics<BaseModel,RealType>::getLogLikelihood(bool useCrossValidat
 	auto start = bsccs::chrono::steady_clock::now();
 #endif
 
-	ensureDenominators();
-
-	double logLikelihood = 0.0; // in double for any RealType
-	if (useCrossValidation) {
-		for (size_t i = 0; i < K; i++) {
-			logLikelihood += BaseModel::logLikeNumeratorContrib(hY[i], hXBeta[i]) * hKWeight[i];
+	// in double for any RealType, and compensated (Neumaier) except under legacy: a plain sum over many rows rounds by
+	// more than the duality gap's rounding floor allows (dualGap() reads it), so a correct fit's gap could come out negative
+	double logLikelihood = 0.0;
+	double compensation = 0.0;
+	auto add = [&](double value) {
+		if (legacy) {
+			logLikelihood += value;
+		} else {
+			const double next = logLikelihood + value;
+			compensation = std::isfinite(next) ? compensation + ((std::abs(logLikelihood) >= std::abs(value)) ?
+				(logLikelihood - next) + value : (value - next) + logLikelihood) : 0.0;
+			logLikelihood = next;
+		}
+	};
+	if (BaseModel::hasLogisticRows && !legacy) {
+		// Single cancellation-free, Neumaier-compensated pass directly from hXBeta (matching dualObjective() and
+		// avoiding both denomPid/offsExpXBeta drift and two-loop cancellation under large offsets). Rows of weight 0
+		// are skipped (held-out cross-validation rows may carry stale values).
+		for (size_t i = 0; i < K; ++i) {
+			const double w = useCrossValidation ? static_cast<double>(hKWeight[i]) : 1.0;
+			if (w == 0.0) continue;
+			const double eta = static_cast<double>(hXBeta[i]);
+			const double y = static_cast<double>(hY[i]);
+			const double rowLL = (eta > 0.0)
+				? (y == 1.0 ? 0.0 : (y - 1.0) * eta) - std::log1p(std::exp(-eta))
+				: (y == 0.0 ? 0.0 : y * eta) - std::log1p(std::exp(eta));
+			add(w * rowLL);
 		}
 	} else {
-		for (size_t i = 0; i < K; i++) {
-            logLikelihood += BaseModel::logLikeNumeratorContrib(hY[i], hXBeta[i]);
-		}
-    }
+		ensureDenominators();
 
-    if (BaseModel::likelihoodHasDenominator) { // Compile-time switch
-		if(BaseModel::cumulativeGradientAndHessian) {
-			for (size_t i = 0; i < N; i++) {
-				// Weights modified in computeNEvents()
-				logLikelihood -= BaseModel::logLikeDenominatorContrib(hNWeight[i], accDenomPid[i]);
+		if (useCrossValidation) {
+			for (size_t i = 0; i < K; i++) {
+				add(BaseModel::logLikeNumeratorContrib(hY[i], hXBeta[i]) * hKWeight[i]);
 			}
-		} else if (BaseModel::hasLogisticRows && !legacy) {
-			// Rows of weight 0 are skipped (held-out rows of a cross-validation fold may carry stale values),
-			// and log(1 + exp(xBeta)) is taken from xBeta where exp(xBeta) overflows
-			for (size_t i = 0; i < N; i++) {
-				if (hNWeight[i] != 0) {
-					logLikelihood -= (denomPid[i] <= std::numeric_limits<RealType>::max()) ?
-						BaseModel::logLikeDenominatorContrib(hNWeight[i], denomPid[i]) :
-						hNWeight[i] * static_cast<double>(hXBeta[i]);
+		} else {
+			for (size_t i = 0; i < K; i++) {
+				add(BaseModel::logLikeNumeratorContrib(hY[i], hXBeta[i]));
+			}
+		}
+
+		if (BaseModel::likelihoodHasDenominator) { // Compile-time switch
+			if (BaseModel::cumulativeGradientAndHessian) {
+				for (size_t i = 0; i < N; i++) {
+					// Weights modified in computeNEvents()
+					add(-BaseModel::logLikeDenominatorContrib(hNWeight[i], accDenomPid[i]));
+				}
+			} else {  // TODO Unnecessary code duplication
+				for (size_t i = 0; i < N; i++) {
+					// Weights modified in computeNEvents()
+					add(-BaseModel::logLikeDenominatorContrib(hNWeight[i], denomPid[i]));
 				}
 			}
-		} else {  // TODO Unnecessary code duplication
-			for (size_t i = 0; i < N; i++) {
-				// Weights modified in computeNEvents()
-				logLikelihood -= BaseModel::logLikeDenominatorContrib(hNWeight[i], denomPid[i]);
-			}
 		}
-	}
 
-    // RANGE
+		// RANGE
 
-	if (BaseModel::likelihoodHasFixedTerms) {
-		logLikelihood += logLikelihoodFixedTerm;
+		if (BaseModel::likelihoodHasFixedTerms) {
+			add(logLikelihoodFixedTerm);
+		}
 	}
 
 #ifdef CYCLOPS_DEBUG_TIMING
@@ -804,7 +823,7 @@ double ModelSpecifics<BaseModel,RealType>::getLogLikelihood(bool useCrossValidat
 	duration["compLogLike      "] += bsccs::chrono::duration_cast<chrono::TimingUnits>(end - start).count();
 #endif
 
-	return static_cast<double>(logLikelihood);
+	return logLikelihood + compensation;
 }
 
 template <class BaseModel,typename RealType>

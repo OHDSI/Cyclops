@@ -47,6 +47,7 @@ LinkingTo: Rcpp,
     RcppEigen (>= 0.3.2)
 Suggests:
     testthat,
+    withr,
     readr,
     MASS,
     gnm,

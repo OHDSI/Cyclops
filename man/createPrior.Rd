@@ -58,9 +58,10 @@ go below its bound stays at it (a bound of 0 keeps coefficients non-negative). B
 \code{algorithm = "newton"}, \code{algorithm = "mm"} with \code{convergenceType = "gap"},
 \code{useKKTSwindle = TRUE}, GPU/CUDA devices, and synchronized cross-validation (\code{syncCV}) are errors.
 Convergence tests are one-sided at a bound: a coefficient at its bound is optimal when moving above the bound
-does not increase the log posterior (its right derivative is non-positive). Under the \code{"gap"} criterion,
+does not increase the log posterior (its right derivative is non-positive). Under the \code{"gap"} criterion (including default \code{algorithm = "auto"}),
 Laplace logistic fits are certified by the duality gap and fits with a normal part on every free coefficient by
-the strong-convexity bound; others stop uncertified, on the \code{"kkt"} test of coordinate descent (logistic
+the strong-convexity bound (for logistic regression, cross-validation search folds of default \code{"auto"} stop at the \code{"kkt"} test
+without certifying); others stop uncertified, on the \code{"kkt"} test of coordinate descent (logistic
 regression) or its estimate of the remaining decrease; so do fits whose unpenalized coefficient (the intercept)
 has a bound. The reported log prior is that of the prior without the bounds. A start below a bound starts at the
 bound; a coefficient fixed by \code{fixedCoefficients} keeps its value whatever its bound. When covariates are
