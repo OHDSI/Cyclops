@@ -8,11 +8,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <cstdlib>
 #include <sstream>
 #include <random>
 #include <string>
+#include <unordered_map>
+#include <utility>
 
 #include "CyclicCoordinateDescent.h"
 #include "Iterators.h"
@@ -1150,8 +1153,196 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 		bool factored = false; // the first round's SymmetricSolve seats the factor (full-rank or rank-revealing)
 		bool skipSeat = false; // suppress re-seating immediately after solveWithDependent/refinement rejected the same face
 		bool stallRetried = false; // allow at most one complete-pivoting retry per unchanged face if kept-factor refinement stalls
+		bool faceChanged = true; // check visited-face cycle guard whenever the signed active face changes
+		int cycleRetries = 0; // at most one fresh SymmetricSolve retry per face solve if a kept-factor face repeats
 		Eigen::VectorXd gm = gw + H * (zf - bw);
 		Eigen::VectorXd dz = Eigen::VectorXd::Zero(w);
+		auto modelFromGrad = [&](const Eigen::VectorXd& zv, const Eigen::VectorXd& gmv) {
+			const Eigen::VectorXd d = zv - bw;
+			return 0.5 * (gw + gmv).dot(d) +
+				(lw.array() * (zv.array().abs() - bw.array().abs())).sum();
+		};
+		auto mix64 = [](std::uint64_t x) {
+			x += 0x9e3779b97f4a7c15ULL;
+			x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+			x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+			return x ^ (x >> 31);
+		};
+		struct PairHash {
+			size_t operator()(const std::pair<std::uint64_t, std::uint64_t>& p) const noexcept {
+				return static_cast<size_t>(p.first ^ (p.second * 0x9e3779b97f4a7c15ULL));
+			}
+		};
+		// Resolve the numerical null space N (m x d, orthonormal) of a rank-deficient face solve over ordered
+		// working-set indices `ord` whenever N' rOrd is non-negligible. Forming H_N = N' H_S N and its Higham
+		// cancellation bound |N|' |H_S| |N| separates genuine near-null positive curvature (solved directly via
+		// subspace Newton combined with the basis solve) from true zero-curvature null directions (unbounded rays).
+		auto resolveNullSpace = [&](const std::vector<int>& ord, const Eigen::VectorXd& rOrd,
+				const Eigen::VectorXd& xRange, const Eigen::MatrixXd& N,
+				const std::function<Eigen::VectorXd(const Eigen::VectorXd&)>& basisSolve,
+				size_t maxSubspaceDim, Eigen::VectorXd& dzOrd, bool& isRay) {
+			const Eigen::Index mOrd = static_cast<Eigen::Index>(ord.size());
+			const Eigen::Index d = N.cols();
+			const Eigen::VectorXd gN = N.transpose() * rOrd;
+			const double rayThresh = std::max(1e-8 * rOrd.norm(), kktTol);
+			if (mOrd == 0 || d == 0 || !(gN.norm() > rayThresh)) {
+				isRay = false;
+				dzOrd = xRange;
+				return;
+			}
+			// 4x Higham forward-error bound on the two length-mOrd inner products (H_S * N and N' * (H_S * N)),
+			// guaranteeing any accepted curvature satisfies mu_true in (0.75 * mu_hat, 1.25 * mu_hat).
+			const double noiseFactor = std::max(
+				1e-13, 4.0 * static_cast<double>(mOrd) * std::numeric_limits<double>::epsilon());
+			const double subnormalFloor = std::numeric_limits<double>::min();
+			// 1D probe along rN = N * gN in O(m^2) time and O(m) memory:
+			// - For d == 1, this resolves the entire 1D null space without panel GEMM or eigendecomposition.
+			// - For d > maxSubspaceDim, this stays within the 24 w^2 memory budget.
+			if (d == 1 || static_cast<size_t>(d) > maxSubspaceDim) {
+				const Eigen::VectorXd rN = N * gN;
+				const double rNNorm = rN.stableNorm();
+				if (rNNorm > 0.0 && std::isfinite(rNNorm)) {
+					const Eigen::VectorXd u = rN / rNNorm;
+					Eigen::VectorXd Hu = Eigen::VectorXd::Zero(mOrd);
+					Eigen::VectorXd absHu = Eigen::VectorXd::Zero(mOrd);
+					for (Eigen::Index b = 0; b < mOrd; ++b) {
+						const double ub = u(b);
+						if (ub == 0.0) continue;
+						const double* hCol = H.col(ord[static_cast<size_t>(b)]).data();
+						const double absUb = std::abs(ub);
+						for (Eigen::Index a = 0; a < mOrd; ++a) {
+							const double h = hCol[ord[static_cast<size_t>(a)]];
+							Hu(a) += h * ub;
+							absHu(a) += std::abs(h) * absUb;
+						}
+					}
+					const double curv = u.dot(Hu);
+					const double absCurv = u.cwiseAbs().dot(absHu);
+					if (std::isfinite(curv) && std::isfinite(absCurv) && absCurv > 0.0 &&
+							curv > std::max(noiseFactor * absCurv, subnormalFloor)) {
+						const Eigen::VectorXd x0 = basisSolve(rOrd);
+						const double alpha = (u.dot(rOrd) - Hu.dot(x0)) / curv;
+						const Eigen::VectorXd x = x0 + alpha * u;
+						const bool valid = x.allFinite() && rOrd.dot(x) > 0.0;
+						if (valid || d == 1) {
+							isRay = false;
+							dzOrd = valid ? x : xRange;
+							return;
+						}
+					}
+				}
+				isRay = true;
+				dzOrd = rN;
+				return;
+			}
+			// H_S N and |H_S| |N| in panels of up to 64 columns (m/16 on smaller faces, so the panels stay within the
+			// memory budget), so the O(m^2 d) work runs as matrix products.
+			Eigen::MatrixXd HN_S = Eigen::MatrixXd::Zero(mOrd, d);
+			Eigen::MatrixXd absHN_S = Eigen::MatrixXd::Zero(mOrd, d);
+			const Eigen::Index pw = std::max<Eigen::Index>(1, std::min<Eigen::Index>(64, mOrd / 16));
+			Eigen::MatrixXd Hp(mOrd, pw), Ap(mOrd, pw), Np(pw, d);
+			for (Eigen::Index b0 = 0; b0 < mOrd; b0 += pw) {
+				const Eigen::Index pp = std::min(pw, mOrd - b0);
+				for (Eigen::Index j = 0; j < pp; ++j) {
+					const double* hCol = H.col(ord[static_cast<size_t>(b0 + j)]).data();
+					for (Eigen::Index a = 0; a < mOrd; ++a) {
+						const double h = hCol[ord[static_cast<size_t>(a)]];
+						Hp(a, j) = h;
+						Ap(a, j) = std::abs(h);
+					}
+				}
+				HN_S.noalias() += Hp.leftCols(pp) * N.middleRows(b0, pp);
+				Np.topRows(pp) = N.middleRows(b0, pp).cwiseAbs();
+				absHN_S.noalias() += Ap.leftCols(pp) * Np.topRows(pp);
+			}
+			Hp.resize(0, 0);
+			Ap.resize(0, 0);
+			Eigen::MatrixXd HN = N.transpose() * HN_S;
+			HN = 0.5 * (HN + HN.transpose().eval());
+			// |N|' (|H_S| |N|) by row blocks, so |N| is never formed as an m x d temporary
+			Eigen::MatrixXd absHN = Eigen::MatrixXd::Zero(d, d);
+			for (Eigen::Index b0 = 0; b0 < mOrd; b0 += pw) {
+				const Eigen::Index pp = std::min(pw, mOrd - b0);
+				Np.topRows(pp) = N.middleRows(b0, pp).cwiseAbs();
+				absHN.noalias() += Np.topRows(pp).transpose() * absHN_S.middleRows(b0, pp);
+			}
+			Np.resize(0, 0);
+			absHN_S.resize(0, 0); // release before eigensolve so peak memory stays strictly within 24 w^2
+			if (!HN.allFinite() || !absHN.allFinite()) {
+				isRay = true;
+				dzOrd = N * gN;
+				return;
+			}
+			Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(HN);
+			if (eig.info() != Eigen::Success) {
+				isRay = true;
+				dzOrd = N * gN;
+				return;
+			}
+			const Eigen::VectorXd vals = eig.eigenvalues();
+			const Eigen::MatrixXd vecs = eig.eigenvectors();
+			std::vector<Eigen::Index> posIdx;
+			std::vector<Eigen::Index> zeroIdx;
+			posIdx.reserve(static_cast<size_t>(d));
+			zeroIdx.reserve(static_cast<size_t>(d));
+			for (Eigen::Index k = 0; k < d; ++k) {
+				const Eigen::VectorXd vAbs = vecs.col(k).cwiseAbs();
+				const double absBound = vAbs.dot(absHN * vAbs);
+				if (std::isfinite(vals(k)) && std::isfinite(absBound) && absBound > 0.0 &&
+						vals(k) > std::max(noiseFactor * absBound, subnormalFloor)) {
+					posIdx.push_back(k);
+				} else {
+					zeroIdx.push_back(k);
+				}
+			}
+			const Eigen::Index d0 = static_cast<Eigen::Index>(zeroIdx.size());
+			const Eigen::Index dPos = static_cast<Eigen::Index>(posIdx.size());
+			Eigen::MatrixXd V0(d, d0);
+			for (Eigen::Index k = 0; k < d0; ++k) V0.col(k) = vecs.col(zeroIdx[static_cast<size_t>(k)]);
+			Eigen::VectorXd g0;
+			if (d0 > 0) {
+				g0 = V0.transpose() * gN;
+				if (g0.norm() > rayThresh) {
+					isRay = true;
+					dzOrd = N * (V0 * g0);
+					return;
+				}
+			}
+			if (dPos == 0) {
+				isRay = false;
+				dzOrd = xRange;
+				return;
+			}
+			Eigen::MatrixXd Vpos(d, dPos);
+			Eigen::VectorXd muPos(dPos);
+			for (Eigen::Index k = 0; k < dPos; ++k) {
+				const Eigen::Index idx = posIdx[static_cast<size_t>(k)];
+				Vpos.col(k) = vecs.col(idx);
+				muPos(k) = vals(idx);
+			}
+			Eigen::VectorXd rTilde = rOrd;
+			if (d0 > 0) {
+				rTilde.noalias() -= N * (V0 * g0); // O(m d) projection without materializing N0 = N * V0
+			}
+			const Eigen::VectorXd x0 = basisSolve(rTilde);
+			const Eigen::VectorXd gPos = Vpos.transpose() * (N.transpose() * rTilde - HN_S.transpose() * x0);
+			Eigen::VectorXd x = x0 + N * (Vpos * gPos.cwiseQuotient(muPos));
+			if (d0 > 0) {
+				x.noalias() -= N * (V0 * (V0.transpose() * (N.transpose() * x)));
+			}
+			if (x.allFinite() && rOrd.dot(x) > 0.0) {
+				isRay = false;
+				dzOrd = std::move(x);
+				return;
+			}
+			isRay = false;
+			dzOrd = xRange;
+		};
+		std::unordered_map<std::pair<std::uint64_t, std::uint64_t>, double, PairHash> visitedFaces;
+		const double initModel = modelFromGrad(zf, gm);
+		double curModel = initModel;
+		double bestModel = initModel;
+		Eigen::VectorXd bestZ = zf;
 		double lastResidual = std::numeric_limits<double>::infinity();
 		// Rounds on the kept factor cost O(m^2) (or O(|D| m^2) on a singular face), and a solve can need a few per
 		// coordinate of W (all violators enter at once, then leave as they block); unseated rounds refactorize O(m^3),
@@ -1161,9 +1352,36 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 		int fallbackRounds = 0;
 		for (int iteration = 0; iteration < maxRounds; ++iteration) {
 			if (!factored && ++fallbackRounds > maxFallbackRounds) break;
-			++convergenceReport.faceRounds;
 			S.clear();
 			for (size_t a = 0; a < w; ++a) if (inFace[a]) S.push_back(static_cast<int>(a));
+			if (faceChanged) {
+				faceChanged = false;
+				std::uint64_t h1 = mix64(static_cast<std::uint64_t>(S.size()) + 0x123456789abcdef0ULL);
+				std::uint64_t h2 = mix64(static_cast<std::uint64_t>(S.size()) + 0xfedcba9876543210ULL);
+				for (int c : S) {
+					const std::uint64_t token = (static_cast<std::uint64_t>(c) << 2) | static_cast<std::uint64_t>(sign[c] + 1);
+					h1 = mix64(h1 ^ token);
+					h2 = mix64(h2 + token * 0x9e3779b97f4a7c15ULL);
+				}
+				const std::pair<std::uint64_t, std::uint64_t> sig(h1, h2);
+				auto it = visitedFaces.find(sig);
+				if (it == visitedFaces.end()) {
+					visitedFaces.emplace(sig, curModel);
+				} else if (curModel < it->second - 1e-14 * std::abs(it->second)) {
+					it->second = curModel;
+				} else {
+					if (factored && cycleRetries < 1) {
+						factor.clear();
+						factored = false;
+						skipSeat = true;
+						++cycleRetries;
+						--iteration;
+						continue; // retry once with fresh SymmetricSolve in case kept-factor update drift caused the repeat
+					}
+					break; // signed active face repeated without meaningful model decrease
+				}
+			}
+			++convergenceReport.faceRounds;
 			const int m = static_cast<int>(S.size());
 			const size_t maxDependent = static_cast<size_t>(std::min(256, std::max(32, m / 4)));
 			const bool usedKeptFactor = factored;
@@ -1192,13 +1410,21 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 				Eigen::MatrixXd nullBasis;
 				if (factor.solveWithDependent(H, rB, rD, xB, xD, nullBasis)) {
 					++convergenceReport.rankDeficientFaceRounds;
-					Eigen::VectorXd rAll(r + d);
+					std::vector<int> ord(static_cast<size_t>(r + d));
+					for (Eigen::Index k = 0; k < r; ++k) ord[static_cast<size_t>(k)] = B[static_cast<size_t>(k)];
+					for (Eigen::Index k = 0; k < d; ++k) ord[static_cast<size_t>(r + k)] = D[static_cast<size_t>(k)];
+					Eigen::VectorXd rAll(r + d), xRange(r + d), dzOrd;
 					rAll.head(r) = rB;
 					rAll.tail(d) = rD;
-					const Eigen::VectorXd rN = nullBasis * (nullBasis.transpose() * rAll);
-					ray = (r + d) > 0 && rN.norm() > std::max(1e-8 * rAll.norm(), kktTol);
-					for (Eigen::Index k = 0; k < r; ++k) dz(B[static_cast<size_t>(k)]) = ray ? rN(k) : xB(k);
-					for (Eigen::Index k = 0; k < d; ++k) dz(D[static_cast<size_t>(k)]) = ray ? rN(r + k) : xD(k);
+					xRange.head(r) = xB;
+					xRange.tail(d) = xD;
+					auto basisSolve = [&](const Eigen::VectorXd& rTilde) {
+						Eigen::VectorXd full = Eigen::VectorXd::Zero(r + d);
+						if (r > 0) full.head(r) = factor.solve(rTilde.head(r));
+						return full;
+					};
+					resolveNullSpace(ord, rAll, xRange, nullBasis, basisSolve, maxDependent, dzOrd, ray);
+					for (Eigen::Index k = 0; k < r + d; ++k) dz(ord[static_cast<size_t>(k)]) = dzOrd(k);
 				} else {
 					factor.clear();
 					factored = false;
@@ -1216,9 +1442,32 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 					for (int b = 0; b < m; ++b) HS(a, b) = H(S[a], S[b]);
 				}
 				newton::SymmetricSolve solve(HS, rS);
-				HS.resize(0, 0); // free HS before seating factor.L
+				HS.resize(0, 0); // free HS before resolving null space or seating factor.L
 				if (solve.method == newton::SolveMethod::RANK_DEFICIENT) ++convergenceReport.rankDeficientFaceRounds;
 				if (solve.method == newton::SolveMethod::EIGEN) ++convergenceReport.eigenFaceRounds;
+				Eigen::VectorXd dzOrd = solve.x;
+				if (solve.dropped > 0) {
+					auto basisSolve = [&](const Eigen::VectorXd& rTilde) -> Eigen::VectorXd {
+						if (solve.method == newton::SolveMethod::RANK_DEFICIENT && solve.pivotRank > 0) {
+							Eigen::VectorXd full = Eigen::VectorXd::Zero(m);
+							Eigen::VectorXd leading(solve.pivotRank);
+							for (Eigen::Index k = 0; k < solve.pivotRank; ++k) {
+								leading(k) = rTilde(solve.pivotOrder(k));
+							}
+							const auto L11 = solve.semidefiniteFactor
+								.topLeftCorner(solve.pivotRank, solve.pivotRank)
+								.triangularView<Eigen::Lower>();
+							L11.solveInPlace(leading);
+							L11.transpose().solveInPlace(leading);
+							for (Eigen::Index k = 0; k < solve.pivotRank; ++k) {
+								full(solve.pivotOrder(k)) = leading(k);
+							}
+							return full;
+						}
+						return solve.x; // EIGEN range step is already H_S-orthogonal to nullBasis (or pivotRank == 0)
+					};
+					resolveNullSpace(S, rS, solve.x, solve.nullBasis, basisSolve, maxDependent, dzOrd, ray);
+				}
 				if (!skipSeat && solve.method == newton::SolveMethod::CHOLESKY) {
 					factor.seat(solve.cholesky, S); // the face is conditioned: later rounds update its factor
 					factored = true;
@@ -1239,13 +1488,7 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 				if (solve.method == newton::SolveMethod::RANK_DEFICIENT && (!factored || fallbackRounds > 1)) {
 					++unseatedRankDeficientRounds;
 				}
-				Eigen::VectorXd rN = Eigen::VectorXd::Zero(m);
-				if (solve.dropped > 0) {
-					rN = solve.nullBasis * (solve.nullBasis.transpose() * rS);
-				}
-				// the face is unbounded below along +rN: follow it to the first sign boundary (there is no full step)
-				ray = m > 0 && rN.norm() > std::max(1e-8 * rS.norm(), kktTol);
-				for (int a = 0; a < m; ++a) dz(S[a]) = ray ? rN(a) : solve.x(a);
+				for (int a = 0; a < m; ++a) dz(S[a]) = dzOrd(a);
 			}
 			// stop at the first sign boundary and drop every coordinate that reaches it at that step (several violators that
 			// entered together can all be blocked at once, at step 0)
@@ -1262,7 +1505,7 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 					step = std::min(step, stepTo[c]);
 				}
 			}
-			if (ray && !std::isfinite(step)) break; // unbounded: not exact
+			if (ray && !std::isfinite(step)) break; // unbounded along true null ray: not exact
 			if (std::isfinite(step)) {
 				for (int a = 0; a < m; ++a) zf(S[a]) += step * dz(S[a]);
 				for (int a = 0; a < m; ++a) {
@@ -1293,12 +1536,23 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 					factored = factor.promoteDependent(H);
 				}
 				gm = gw + H * (zf - bw);
+				curModel = modelFromGrad(zf, gm);
+				if (std::isfinite(curModel) && curModel < bestModel && zf.allFinite()) {
+					bestModel = curModel;
+					bestZ = zf;
+				}
+				faceChanged = true;
 				lastResidual = std::numeric_limits<double>::infinity();
 				stallRetried = false;
 				continue;
 			}
 			for (int a = 0; a < m; ++a) zf(S[a]) += dz(S[a]);
 			gm = gw + H * (zf - bw);
+			curModel = modelFromGrad(zf, gm);
+			if (std::isfinite(curModel) && curModel < bestModel && zf.allFinite()) {
+				bestModel = curModel;
+				bestZ = zf;
+			}
 			double residual = 0.0;
 			std::vector<int> violators;
 			for (size_t a = 0; a < w; ++a) {
@@ -1320,6 +1574,7 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 						factored = false; // re-factor cleanly with SymmetricSolve on the next round
 					}
 				}
+				faceChanged = true;
 				lastResidual = std::numeric_limits<double>::infinity();
 				stallRetried = false;
 				continue;
@@ -1336,8 +1591,8 @@ CyclicCoordinateDescent::NewtonOutcome CyclicCoordinateDescent::proxNewtonIterat
 			}
 			lastResidual = residual;
 		}
-		if (!exact && model(zf) < model(z)) {
-			z = zf; // the better of the two when the face solve is not exact
+		if (!exact && bestModel < initModel && model(bestZ) < model(z)) {
+			z = bestZ; // the best feasible iterate seen when the face solve is not exact
 		}
 	}
 
