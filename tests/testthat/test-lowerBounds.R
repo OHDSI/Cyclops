@@ -575,6 +575,44 @@ test_that("bounded Laplace and strong-convexity fits certify under default contr
     expect_true(all(coef(fCv)[-1] >= 0))
 })
 
+test_that("a bounded fit whose kkt criterion floors above its tightened tolerance is still certified", {
+    # 300,000 rows of 5 binary covariates: rounding keeps the kkt criterion near 1e-9, below which the tolerance tightened
+    # after the first kkt stop never falls; the check on the work (when it has doubled) certifies the gap instead of the
+    # fit running to the iteration limit (PR #134 review, finding 1)
+    withr::local_seed(3, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    n <- 3e5
+    x <- matrix(rbinom(n * 5, 1, 0.3), n, 5)
+    y <- rbinom(n, 1, plogis(-1 + drop(x %*% c(0.5, -0.4, 0.3, 0, 0))))
+    data <- createCyclopsData(y ~ x, modelType = "lr")
+    for (convergenceType in c("auto", "gap")) {
+        control <- if (convergenceType == "auto") createControl(noiseLevel = "silent") else
+            createControl(convergenceType = "gap", noiseLevel = "silent")
+        fit <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE, control = control,
+                               prior = createPrior("laplace", variance = 0.5, lowerBound = 0))
+        expect_equal(fit$return_flag, "SUCCESS")
+        expect_equal(fit$convergence$certificate, "dual")
+        expect_lte(fit$convergence$gapEstimate, fit$convergence$tauEff)
+        expect_lt(fit$convergence$cycles, 200)
+        expect_true(all(coef(fit)[-1] >= 0))
+    }
+})
+
+test_that("a correct lr fit on many rows has a nonnegative duality gap and is certified", {
+    # a plain sum of the log likelihood over 200,000 rows rounded by more than the gap's rounding floor: the gap came out
+    # at -8e-8 on one platform, which the negative-gap guard rejects (PR #134 review, finding 2)
+    withr::local_seed(666, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    sim <- simulateCyclopsData(nstrata = 1, nrows = 2e5, ncovars = 5, model = "logistic")
+    data <- convertToCyclopsData(sim$outcomes, sim$covariates, modelType = "lr", addIntercept = TRUE, quiet = TRUE)
+    for (lowerBound in list(NULL, c(-Inf, rep(0, 5)))) {
+        fit <- fitCyclopsModel(data, forceNewObject = TRUE, warnings = FALSE, control = createControl(noiseLevel = "silent"),
+                               prior = createPrior("laplace", variance = 0.2330786, exclude = "(Intercept)",
+                                                   lowerBound = lowerBound))
+        expect_equal(fit$return_flag, "SUCCESS")
+        expect_equal(fit$convergence$certificate, "dual")
+        expect_gte(fit$convergence$gapEstimate, 0)
+    }
+})
+
 test_that("lower bounds are validated", {
     sim <- simulateBounded(seed = 2)
     expect_error(createPrior("laplace", lowerBound = 0.5), "0 or negative")

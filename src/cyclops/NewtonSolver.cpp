@@ -1774,10 +1774,12 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	double epochCycles = 1.0; // the work of the last epoch, in full sweeps (newtonCost's unit)
 	double spentCycles = 0.0; // coordinate-descent work since the start or the last Newton phase, in full sweeps
 	double totalCycles = 0.0; // all coordinate-descent work, in full sweeps
-	double cyclesAtKktStop = 0.0; // totalCycles at the last kkt stop
+	double cyclesAtKktStop = 0.0; // totalCycles at the last certificate check (a kkt stop, or a check on the work)
 	int kktStops = 0;
-	double lastBound = NAN; // the bound at the last kkt stop
-	double lastStopKkt = NAN; // the kkt criterion at the last kkt stop
+	double lastBound = NAN; // the bound at the last certificate check
+	double lastStopKkt = NAN; // the kkt criterion at the last certificate check
+	double bestKkt = std::numeric_limits<double>::infinity(); // the lowest kkt criterion of a full sweep so far
+	double bestKktAtCheck = NAN; // bestKkt at the last certificate check
 	// kkt-guided under a "gap" that was given, without a one-pass certificate or Newton steps to certify: the curvature
 	// certificates of the step-decrease path below take over
 	bool legacyCertify = false;
@@ -1891,8 +1893,21 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 					convergenceReport.R = R;
 				}
 			}
-			finish(MAX_ITERATIONS, "none", context.allStrong ? R : (dual ? gap :
-				(std::isfinite(convergenceReport.lambda2Half) ? convergenceReport.lambda2Half : gHat)));
+			const double estimate = context.allStrong ? R : (dual ? gap :
+				(std::isfinite(convergenceReport.lambda2Half) ? convergenceReport.lambda2Half : gHat));
+			// "gap" from the defaults of "auto": past a kkt stop the fit met the kkt test that "kkt" stops on, so it ends
+			// as at that stop, certified when a certificate holds at the coefficients returned
+			if (kktGuided && gapFromDefaults && kktStops >= 1) {
+				if (dual && gap >= -context.dualFloor && std::abs(gap) <= context.tauEff) {
+					finish(SUCCESS, "dual", gap);
+				} else if (context.allStrong && R <= context.tauEff) {
+					finish(SUCCESS, "R", R);
+				} else {
+					finish(SUCCESS, "none", estimate);
+				}
+				break;
+			}
+			finish(MAX_ITERATIONS, "none", estimate);
 			break;
 		}
 
@@ -1973,6 +1988,7 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 		spentCycles += epochCycles;
 		totalCycles += epochCycles;
 		if (kktGuided && !std::isfinite(firstKkt)) firstKkt = getKktCriterion();
+		if (kktGuided) bestKkt = std::min(bestKkt, getKktCriterion()); // (an undefined criterion, NaN, leaves it)
 		const double decreaseOfEpoch = epochDecrease;
 		// steps cut short by their bounds (far from the optimum, or rows saturating): the gap estimate means nothing yet,
 		// so no certification attempt, as coordinate descent's own rule declines convergence. (Newton steps may still
@@ -2019,14 +2035,25 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 			if (!kktDone && statBelow && consecutiveBefore + 1 >= kktConsecutiveNeeded && kktConsecutive == 0) {
 				++failedEndChecks;
 			}
-			if (kktDone) {
-				if (lastReturnFlag != SUCCESS) { // ill-conditioned: as under "kkt"
+			// Past the first kkt stop, the certificate is also checked whenever the work has doubled since the last check:
+			// the tightened kkt tolerance is a projection, and below the rounding floor of the kkt criterion (which grows
+			// with the rows) it is never reached, so a check that waits for it alone never comes. Each check is a pass
+			// over the data, one per doubling of the work: at most log2 of the fit's sweeps in all
+			const bool workCheck = !kktDone && kktStops >= 1 && (context.dualEligible || context.allStrong) &&
+				totalCycles >= 2.0 * cyclesAtKktStop;
+			if (kktDone || workCheck) {
+				if (kktDone && lastReturnFlag != SUCCESS) { // ill-conditioned: as under "kkt"
 					finish(lastReturnFlag, "none", NAN);
 					break;
 				}
-				++kktStops;
-				// the work of the last decade of the kkt tolerance (the first stop: four decades from the start)
-				const double decadeCycles = (kktStops == 1) ? 0.25 * totalCycles : totalCycles - cyclesAtKktStop;
+				if (kktDone) ++kktStops;
+				// a check on the work at which the kkt criterion reached no new low since the last check: coordinate
+				// descent made no progress over the work since then, however slowly it converges (it would set new lows)
+				const bool noProgress = workCheck && !(bestKkt < bestKktAtCheck);
+				bestKktAtCheck = bestKkt;
+				// the work of the last decade of the kkt tolerance (the first stop: four decades from the start; a check on
+				// the work: the work since the last check, a decade or less)
+				const double decadeCycles = (kktDone && kktStops == 1) ? 0.25 * totalCycles : totalCycles - cyclesAtKktStop;
 				cyclesAtKktStop = totalCycles;
 				// "gap" from the defaults of "auto": certifying past the kkt stop may cost a tenth of the fit's work, or about
 				// a millisecond's (1e6 entries read) whatever the fit cost; beyond that the kkt stop ends the fit, as under "kkt".
@@ -2089,9 +2116,10 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 					interceptFloor = std::min(interceptFloor, kktTolerance);
 					continue;
 				}
-				// (the kkt tolerance tightens from the criterion, so it falls tenfold between stops, except at its floor)
+				// (the kkt tolerance tightens from the criterion, so it falls tenfold between stops, except at its floor; at a
+				// check on the work without progress, the criterion sits at its own floor)
 				if (std::isfinite(bound) && std::isfinite(lastBound) && bound > 0.5 * lastBound &&
-						(kktNow <= 0.1 * lastStopKkt || kktTolerance <= 1e-12)) {
+						(noProgress || kktNow <= 0.1 * lastStopKkt || kktTolerance <= 1e-12)) {
 					finish(SUCCESS, "none", bound);
 					break;
 				}
@@ -2139,8 +2167,9 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 					context.rejections = 0;
 					if (convergenceReport.newtonStart < 0) convergenceReport.newtonStart = cycles;
 					continue;
-				} else {
-					// tightened from where the criterion is, so that the next stop needs more accuracy
+				} else if (kktDone) {
+					// tightened from where the criterion is, so that the next stop needs more accuracy (a check on the work
+					// keeps the tolerance not yet reached)
 					kktTolerance = std::max(std::min(kktTolerance, kktNow) * std::pow(10.0, -std::min(decades, 6.0)), 1e-12);
 					kktConsecutive = 0;
 					interceptFloor = std::min(interceptFloor, kktTolerance); // extra intercept steps keep up with it

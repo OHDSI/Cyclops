@@ -3230,23 +3230,25 @@ void CyclicCoordinateDescent::computeXBeta(void) {
 }
 
 void CyclicCoordinateDescent::updateXBeta(double delta, int index) {
-	// Update beta (called directly by setBeta() during profiling, so no lower-bound clamp here)
-	double realDelta = static_cast<double>(delta);
+	// Update beta (called directly by setBeta() during profiling, so no lower-bound clamp here). xBeta moves by the change
+	// beta actually took (the sum rounds, to no change at all for a step below half an ulp of beta), so it stays X beta
+	const double oldBeta = hBeta[index];
 	hBeta[index] += delta;
+	const double realDelta = hBeta[index] - oldBeta;
 
 	// Delegate
 	modelSpecifics.updateXBeta(realDelta, index, useCrossValidation);
 }
 
 void CyclicCoordinateDescent::updateSufficientStatistics(double delta, int index) {
-	// Optimization step: clamp 1-ulp rounding below a finite lower bound before computing realDelta
+	// Optimization step: clamp 1-ulp rounding below a finite lower bound, then move xBeta by the change beta actually took
+	// (the sum rounds, to no change at all for a step below half an ulp of beta), so that it stays X beta
 	const double oldBeta = hBeta[index];
-	double realDelta = delta;
 	hBeta[index] += delta;
 	if (!lowerBound.empty() && std::isfinite(lowerBound[index]) && hBeta[index] < lowerBound[index]) {
 		hBeta[index] = lowerBound[index];
-		realDelta = hBeta[index] - oldBeta;
 	}
+	const double realDelta = hBeta[index] - oldBeta;
 	if (realDelta != 0.0) {
 		modelSpecifics.updateXBeta(realDelta, index, useCrossValidation);
 	}

@@ -757,14 +757,27 @@ double ModelSpecifics<BaseModel,RealType>::getLogLikelihood(bool useCrossValidat
 
 	ensureDenominators();
 
-	double logLikelihood = 0.0; // in double for any RealType
+	// in double for any RealType, and compensated (Neumaier) except under legacy: a plain sum over many rows rounds by
+	// more than the duality gap's rounding floor allows (dualGap() reads it), so a correct fit's gap could come out negative
+	double logLikelihood = 0.0;
+	double compensation = 0.0;
+	auto add = [&](double value) {
+		if (legacy) {
+			logLikelihood += value;
+		} else {
+			const double next = logLikelihood + value;
+			compensation += (std::abs(logLikelihood) >= std::abs(value)) ?
+				(logLikelihood - next) + value : (value - next) + logLikelihood;
+			logLikelihood = next;
+		}
+	};
 	if (useCrossValidation) {
 		for (size_t i = 0; i < K; i++) {
-			logLikelihood += BaseModel::logLikeNumeratorContrib(hY[i], hXBeta[i]) * hKWeight[i];
+			add(BaseModel::logLikeNumeratorContrib(hY[i], hXBeta[i]) * hKWeight[i]);
 		}
 	} else {
 		for (size_t i = 0; i < K; i++) {
-            logLikelihood += BaseModel::logLikeNumeratorContrib(hY[i], hXBeta[i]);
+            add(BaseModel::logLikeNumeratorContrib(hY[i], hXBeta[i]));
 		}
     }
 
@@ -772,22 +785,22 @@ double ModelSpecifics<BaseModel,RealType>::getLogLikelihood(bool useCrossValidat
 		if(BaseModel::cumulativeGradientAndHessian) {
 			for (size_t i = 0; i < N; i++) {
 				// Weights modified in computeNEvents()
-				logLikelihood -= BaseModel::logLikeDenominatorContrib(hNWeight[i], accDenomPid[i]);
+				add(-BaseModel::logLikeDenominatorContrib(hNWeight[i], accDenomPid[i]));
 			}
 		} else if (BaseModel::hasLogisticRows && !legacy) {
 			// Rows of weight 0 are skipped (held-out rows of a cross-validation fold may carry stale values),
 			// and log(1 + exp(xBeta)) is taken from xBeta where exp(xBeta) overflows
 			for (size_t i = 0; i < N; i++) {
 				if (hNWeight[i] != 0) {
-					logLikelihood -= (denomPid[i] <= std::numeric_limits<RealType>::max()) ?
+					add(-((denomPid[i] <= std::numeric_limits<RealType>::max()) ?
 						BaseModel::logLikeDenominatorContrib(hNWeight[i], denomPid[i]) :
-						hNWeight[i] * static_cast<double>(hXBeta[i]);
+						hNWeight[i] * static_cast<double>(hXBeta[i])));
 				}
 			}
 		} else {  // TODO Unnecessary code duplication
 			for (size_t i = 0; i < N; i++) {
 				// Weights modified in computeNEvents()
-				logLikelihood -= BaseModel::logLikeDenominatorContrib(hNWeight[i], denomPid[i]);
+				add(-BaseModel::logLikeDenominatorContrib(hNWeight[i], denomPid[i]));
 			}
 		}
 	}
@@ -795,7 +808,7 @@ double ModelSpecifics<BaseModel,RealType>::getLogLikelihood(bool useCrossValidat
     // RANGE
 
 	if (BaseModel::likelihoodHasFixedTerms) {
-		logLikelihood += logLikelihoodFixedTerm;
+		add(logLikelihoodFixedTerm);
 	}
 
 #ifdef CYCLOPS_DEBUG_TIMING
@@ -804,7 +817,7 @@ double ModelSpecifics<BaseModel,RealType>::getLogLikelihood(bool useCrossValidat
 	duration["compLogLike      "] += bsccs::chrono::duration_cast<chrono::TimingUnits>(end - start).count();
 #endif
 
-	return static_cast<double>(logLikelihood);
+	return logLikelihood + compensation;
 }
 
 template <class BaseModel,typename RealType>
