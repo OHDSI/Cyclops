@@ -682,7 +682,12 @@ test_that("workCheck does not abort actively converging warm-started bounded fit
     expect_true(all(coef(fitTight)[-1] >= 0))
 
     # Bounded lr with all-strong normal prior whose variance overflows R to +Inf tightens kktTolerance cleanly to floor
-    dataScaled <- createCyclopsData(y ~ I(1e18 * x[, 1]), modelType = "lr")
+    # (two moderately collinear active covariates scaled by 1e18 keep |g| ~ 1e7 at kkt = 1e-12 across all libms/CPUs)
+    withr::local_seed(1, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    zInf <- rnorm(n)
+    xInf <- cbind(zInf + rnorm(n, 0, 0.1), zInf + rnorm(n, 0, 0.1))
+    yInf <- rbinom(n, 1, plogis(-0.5 + xInf[, 1] + xInf[, 2]))
+    dataScaled <- createCyclopsData(yInf ~ I(1e18 * xInf), modelType = "lr")
     fitInfR <- fitCyclopsModel(dataScaled, forceNewObject = TRUE, warnings = FALSE,
                                prior = createPrior("normal", variance = 1e308, forceIntercept = TRUE, lowerBound = 0),
                                control = createControl(convergenceType = "gap", tolerance = 1e-8,
