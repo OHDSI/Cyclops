@@ -424,6 +424,8 @@ Changes:
 63. `runBootstrap()` on a model without a covariate labelled `1`, such as every SelfControlledCaseSeries model, no
    longer crashes R (also in Cyclops 3.7.1): it looked for that covariate, the treatment in CohortMethod, before it
    returned for its empty log-file name, and read past the last column
+64. Cyclops compiles against RcppEigen 0.5 (Eigen 5) without deprecation warnings: the SVDs of the Newton-CG
+   preconditioner take their options as a template parameter there, and as a constructor argument with Eigen 3.4
 
 Cyclops v3.8.0
 ==============
