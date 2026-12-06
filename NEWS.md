@@ -421,6 +421,9 @@ Changes:
    a `covariateId` that is NA (in either table, after rows not in the outcomes are dropped) or not a whole number is
    an error. Data without `parentCovariates` fit bitwise as before, except the long outcomes of
    `convertToLongOutcome()` for outcomes with a `subjectId`, which now keep it and so fit by subject
+63. `runBootstrap()` on a model without a covariate labelled `1`, such as every SelfControlledCaseSeries model, no
+   longer crashes R (also in Cyclops 3.7.1): it looked for that covariate, the treatment in CohortMethod, before it
+   returned for its empty log-file name, and read past the last column
 
 Cyclops v3.8.0
 ==============
