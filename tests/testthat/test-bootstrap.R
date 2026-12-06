@@ -413,3 +413,23 @@ test_that("Large Cox bootstrap with and without weights", {
                       getAllPercentileIntervals(bbYesWeights),
                       tolerance = 0.075)
 })
+
+test_that("Bootstrap of a model without a covariate labelled 1", {
+    # runBootstrap() looked for a column labelled "1" (the treatment in CohortMethod) before it returned for an
+    # empty log-file name, and read past the last column when there was none: R crashed on models such as
+    # those of SelfControlledCaseSeries
+    set.seed(123)
+    sim <- simulateCyclopsData(nstrata = 100, ncovars = 3, nrows = 1000, effectSizeSd = 0.5,
+                               eCovarsPerRow = 2, model = "poisson")
+    sim$covariates$covariateId <- sim$covariates$covariateId + 1000
+    data <- convertToCyclopsData(sim$outcomes, sim$covariates, modelType = "cpr", addIntercept = FALSE,
+                                 quiet = TRUE)
+    fit <- fitCyclopsModel(data, prior = createPrior("none"),
+                           control = createControl(selectorType = "byPid", seed = 123, noiseLevel = "silent"))
+    bootstrap <- runBootstrap(fit, replicates = 50)
+
+    expect_equal(colnames(bootstrap$samples), c("1001", "1002", "1003"))
+    expect_equal(bootstrap$failed, 0)
+    expect_equivalent(bootstrap$summary$original, coef(fit))
+    expect_true(all(bootstrap$summary$bpi_lower < coef(fit) & coef(fit) < bootstrap$summary$bpi_upper))
+})

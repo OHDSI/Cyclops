@@ -340,12 +340,12 @@ void BootstrapDriver::logResultsImpl(
 
 void BootstrapDriver::logHR(const CCDArguments& arguments, std::vector<double>& savedBeta, std::string treatmentId) {
 
-	int tId = 0;
-	while (modelData->getColumnLabel(tId) != treatmentId) tId++;
-
 	if (arguments.outFileName.length() < 1) {
 	    return;
 	}
+
+	int tId = 0;
+	while (tId < J && modelData->getColumnLabel(tId) != treatmentId) tId++;
 
 	ofstream outLog(arguments.outFileName.c_str());
 	if (!outLog) {
