@@ -312,7 +312,13 @@ bool buildNystrom(AbstractModelSpecifics& engine, const std::vector<int>& F, con
 	if (C.info() != Eigen::Success) return false; // (LLT does not detect NaN: B is checked below)
 	const Eigen::MatrixXd B = C.matrixL().solve(Y.transpose()).transpose();
 	if (!B.allFinite()) return false;
+	// Eigen 5 (RcppEigen 0.5) takes the SVD options as a template parameter and deprecates passing them to the
+	// constructor, a warning R CMD check reports; Eigen 3.4.0 has only the constructor form
+#if EIGEN_VERSION_AT_LEAST(3, 4, 90)
+	const Eigen::BDCSVD<Eigen::MatrixXd, Eigen::ComputeThinU> svd(B);
+#else
 	const Eigen::BDCSVD<Eigen::MatrixXd> svd(B, Eigen::ComputeThinU);
+#endif
 	if (svd.info() != Eigen::Success) return false; // on non-finite input it leaves its results unwritten
 	const Eigen::VectorXd S = svd.singularValues().array().square() - shift; // sorted, largest first
 	if (!(S(0) > 0.0) || !std::isfinite(S(0))) return false;
@@ -332,7 +338,11 @@ bool buildNystrom(AbstractModelSpecifics& engine, const std::vector<int>& F, con
 	P.invRootE = E.cwiseSqrt().cwiseInverse();
 	const Eigen::MatrixXd W = P.invRootE.asDiagonal() * V * S.head(k).cwiseSqrt().asDiagonal();
 	if (!W.allFinite()) return false;
+#if EIGEN_VERSION_AT_LEAST(3, 4, 90)
+	const Eigen::BDCSVD<Eigen::MatrixXd, Eigen::ComputeThinU> w(W);
+#else
 	const Eigen::BDCSVD<Eigen::MatrixXd> w(W, Eigen::ComputeThinU);
+#endif
 	if (w.info() != Eigen::Success) return false;
 	P.Z = w.matrixU();
 	P.invOnePlusSigma = (1.0 + w.singularValues().array().square()).inverse().matrix();
