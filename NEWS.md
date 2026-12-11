@@ -436,6 +436,12 @@ Changes:
    refits a state with a `NaN` log likelihood under them, and with the fit's weights; it used the default control, no
    prior and no weights, which then stayed on the interface the fit shares, for the rest of the profile and for later
    calls on the fit
+67. `confint()` of a divergent coefficient (see 8) in a `SUCCESS` fit returns `NA` for the bound towards its limit, and
+   the other bound as before; it searched towards the limit until the likelihood overflowed, and could return a
+   finite bound there (above 700 for a 0/1 covariate). Its zero curvature at the limit also no longer
+   refits the model under `convergenceType = "lange"`, which stayed on the interface the fit shares: under
+   `algorithm = "auto"` every later profile refit then ran Newton phases that could not stop, each printing "Newton
+   steps stopped; continuing with coordinate descent" when `noiseLevel` was not `"silent"`
 
 Cyclops v3.8.0
 ==============

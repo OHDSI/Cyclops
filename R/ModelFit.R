@@ -1773,6 +1773,8 @@ confint.cyclopsFit <- function(object, parm, level = 0.95, #control,
         }
     }
 
+    # coefficients held at their limit (separation, D5)
+    divergent <- .coefficientNames(object, parm) %in% object$divergentCoefficients
     prof <- NULL
     if (method == "robust") {
         regularized <- .isRegularized(object, parm)
@@ -1788,7 +1790,6 @@ confint.cyclopsFit <- function(object, parm, level = 0.95, #control,
     } else if (!is.null(object$divergentCoefficients) && object$return_flag == "ILLCONDITIONED") {
         # separation with no prior on any coefficient (D5): no interval for the divergent coefficients; the others'
         # come from the fit at their limit
-        divergent <- .coefficientNames(object, parm) %in% object$divergentCoefficients
         if (any(divergent)) {
             prof <- data.frame(covariate = as.numeric(parm), lower = NA_real_, upper = NA_real_, evaluations = NA_real_)
             if (!all(divergent)) {
@@ -1803,7 +1804,8 @@ confint.cyclopsFit <- function(object, parm, level = 0.95, #control,
     hessianDiagonal <- if (is.null(prof)) .cyclopsGetLogLikelihoodHessianDiagonal(object$cyclopsData$cyclopsInterfacePtr,
                                                                                   parm)
     convergenceType <- .cyclopsGetConvergenceType(object$cyclopsData$cyclopsInterfacePtr)
-    if (is.null(prof) && convergenceType != 1 && any(hessianDiagonal >= maximumCurvature)) {
+    # at its limit a divergent coefficient's curvature is 0, and the profile gives it its one bound
+    if (is.null(prof) && convergenceType != 1 && any(hessianDiagonal[!divergent] >= maximumCurvature)) {
 
         .cyclopsSetConvergenceType(object$interface, "lange")
         newFit <- .cyclopsFitModel(object$cyclopsData$cyclopsInterfacePtr)

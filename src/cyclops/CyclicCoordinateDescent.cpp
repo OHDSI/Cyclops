@@ -1131,6 +1131,12 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 	}
 }
 
+int CyclicCoordinateDescent::getDivergentSide(int j) const {
+	// a fit sets a divergent coefficient to exactly its signed limit, and refits of other coefficients set it there again
+	const double beta = hBeta[j];
+	return (beta != 0.0 && std::abs(beta) == divergentLimit(j)) ? (beta > 0.0 ? 1 : -1) : 0;
+}
+
 double CyclicCoordinateDescent::divergentLimit(int j) const {
 	// 40 over the column's smallest spacing between distinct values (0 included when it has zeros) puts the
 	// likelihood at its limit to machine precision; |x beta| <= 600 keeps exp() finite

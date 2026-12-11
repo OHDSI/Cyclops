@@ -396,12 +396,14 @@ double CcdInterface::profileModel(CyclicCoordinateDescent *ccd, AbstractModelDat
 		}
 	}
 	std::vector<double> curvatures(indices.size(), NAN);
+	std::vector<int> divergentSides(indices.size(), 0);
 	for (size_t id = 0; id < indices.size(); ++id) {
 		const bool regularized = ccd->getIsRegularized(indices[id]);
 		const bool exact = includePenalty ? !regularized : nRegularized == (regularized ? 1 : 0);
 		if (exact && !legacy) {
 			curvatures[id] = ccd->getHessianDiagonal(indices[id]);
 		}
+		divergentSides[id] = ccd->getDivergentSide(indices[id]);
 	}
 
 	// Parallelize across columns and lower/upper bound
@@ -438,7 +440,7 @@ double CcdInterface::profileModel(CyclicCoordinateDescent *ccd, AbstractModelDat
 
 	const std::shared_ptr<const void> modeReference = ccd->currentProfileReference();
 	auto getBound = [this, &modeReference,
-	            &x0s, &curvatures,
+	            &x0s, &curvatures, &divergentSides,
 	            &indices, &lowerPts, &upperPts,
                 &lowerCnts, &upperCnts, includePenalty, mode, threshold, legacy
             ](const BoundType bound, CyclicCoordinateDescent* ccd) {
@@ -447,6 +449,14 @@ double CcdInterface::profileModel(CyclicCoordinateDescent *ccd, AbstractModelDat
 	    const auto index = indices[id];
 
 	    double x0 = x0s[index];
+
+	    // A coefficient held at its divergent limit (separation, D5) has no bound towards that limit: its profile rises
+	    // all the way there, and a search would stop at some refit far out
+	    if (direction * divergentSides[id] > 0.0) {
+	        (direction == 1.0 ? upperPts : lowerPts)[id] = NAN;
+	        (direction == 1.0 ? upperCnts : lowerCnts)[id] = 0;
+	        return;
+	    }
 
 	    // Bound edge, starting at the mode so that bounds do not depend on their order or the threads
 	    if (!legacy) {
