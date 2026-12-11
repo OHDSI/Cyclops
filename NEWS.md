@@ -431,6 +431,11 @@ Changes:
    ill-conditioned fit, such as a SelfControlledCaseSeries model it profiles before checking `return_flag`) with
    every coefficient fixed under the default control, and so stopped with "missing value where TRUE/FALSE needed";
    it again warns and returns `NULL`, as in Cyclops 3.7
+66. a fit keeps its settings: `fit$control`, the control as given, and `fit$prior`, the prior as used (after
+   cross-validation, at the selected variance with `useCrossValidation = FALSE`). `getCyclopsProfileLogLikelihood()`
+   refits a state with a `NaN` log likelihood under them, and with the fit's weights; it used the default control, no
+   prior and no weights, which then stayed on the interface the fit shares, for the rest of the profile and for later
+   calls on the fit
 
 Cyclops v3.8.0
 ==============

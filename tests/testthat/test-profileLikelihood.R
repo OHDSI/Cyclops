@@ -169,6 +169,45 @@ test_that("Check adaptive profiling from a NaN log likelihood warns instead of f
     expect_null(profile)
 })
 
+test_that("Check that profiling refits a NaN log likelihood under the fit's prior and control", {
+    outcomes <- data.frame(rowId = 1:8, stratumId = rep(1:4, each = 2), y = c(1, 0, 0, 1, 1, 1, 0, 2),
+                           time = c(2, 3, 1, 4, 2, 2, 3, 1))
+    covariates <- data.frame(rowId = c(1, 3, 5, 6, 8, 2, 4, 7), stratumId = c(1, 2, 3, 3, 4, 1, 2, 4),
+                             covariateId = c(1, 1, 1, 1, 1, 2, 2, 2), covariateValue = c(1, 1, 1, 2, 1, 1, 2, 1))
+    data <- convertToCyclopsData(outcomes, covariates, modelType = "cpr", addIntercept = FALSE, quiet = TRUE)
+    fit <- fitCyclopsModel(data, prior = createPrior("normal", variance = 2),
+                           control = createControl(algorithm = "ccd", convergenceType = "lange"),
+                           startingCoefficients = c(NaN, NaN), fixedCoefficients = c(TRUE, TRUE))
+    expect_warning(getCyclopsProfileLogLikelihood(fit, parm = 1, bounds = c(-2.3, 2.3)),
+                   "Failing to compute likelihood at entire initial grid")
+    # The refit leaves the interface, which the fit shares, under the fit's prior and criterion; it was left
+    # unregularized, under the default criterion
+    expect_true(.cyclopsGetIsRegularized(fit$interface, 0))
+    expect_equal(.cyclopsGetConvergenceType(fit$interface), 1) # LANGE
+})
+
+test_that("Check that profiling refits a NaN log likelihood with the fit's weights", {
+    dat <- data.frame(y = c(1, 0, 0, 1, 1, 1, 0, 2), stratum = c(3, 1, 4, 2, 1, 3, 2, 4),
+                      x1 = c(1, 0, 1, 0, 1, 2, 2, 1), x2 = c(0, 1, 0, 2, 0, 0, 1, 1))
+    data <- createCyclopsData(y ~ x1 + x2 + strata(stratum), data = dat, modelType = "cpr")
+    weights <- c(1, 2, 1, 1, 0.5, 1, 1, 3) # in the rows' given order; the data sorts them by stratum
+    fit <- fitCyclopsModel(data, weights = weights, startingCoefficients = c(NaN, NaN),
+                           fixedCoefficients = c(TRUE, TRUE))
+    expect_equal(.cyclopsGetWeights(fit$interface), weights[data$sortOrder])
+    expect_warning(getCyclopsProfileLogLikelihood(fit, parm = "x1", bounds = c(-2.3, 2.3)),
+                   "Failing to compute likelihood at entire initial grid")
+    # The refit keeps the fit's weights, in the data's order; it released them
+    expect_equal(.cyclopsGetWeights(fit$interface), weights[data$sortOrder])
+
+    # Weights the data carries are used again as they are, without "Using weights passed to fitCyclopsModel()"
+    data <- createCyclopsData(y ~ x1 + x2 + strata(stratum), data = dat, weights = weights, modelType = "cpr")
+    fit <- fitCyclopsModel(data, startingCoefficients = c(NaN, NaN), fixedCoefficients = c(TRUE, TRUE))
+    warnings <- capture_warnings(getCyclopsProfileLogLikelihood(fit, parm = "x1", bounds = c(-2.3, 2.3)))
+    expect_length(warnings, 1)
+    expect_match(warnings, "Failing to compute likelihood at entire initial grid")
+    expect_equal(.cyclopsGetWeights(fit$interface), weights[data$sortOrder])
+})
+
 test_that("Check adaptive profiling refines only within maxDrop of the maximum", {
     set.seed(123)
     sim <- simulateCyclopsData(nstrata = 200, nrows = 2000, ncovars = 2, effectSizeSd = 0.5,
