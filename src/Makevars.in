@@ -37,9 +37,6 @@ OBJECTS.engine = \
 OBJECTS.utils = \
     utils/HParSearch.o
 
-OBJECTS.thread = \
-    tinythread/tinythread.o
-
 OBJECTS.R = \
     IsSorted.o \
     RcppExports.o \
@@ -50,7 +47,7 @@ OBJECTS.R = \
 
 OBJECTS = $(OBJECTS.cyclops) $(OBJECTS.drivers) \
           $(OBJECTS.engine) $(OBJECTS.utils) \
-          $(OBJECTS.threads) $(OBJECTS.R) \
+          $(OBJECTS.R) \
           $(OBJECTS.priors) $(OBJECTS.io)
 
 # An object also depends on the headers it includes, which -MMD lists in a .d file beside it (with -MP a deleted
