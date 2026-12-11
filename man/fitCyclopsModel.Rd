@@ -63,7 +63,10 @@ A list that contains a Cyclops model fit object pointer and an operation duratio
 \code{returnCvPredictions = TRUE}, also \code{cvPredictions}: a data frame with the \code{rowId},
 \code{fold} and out-of-fold \code{prediction} (on the scale of \code{predict()}) of each data row, in data
 order; \code{NA} for rows with weight 0 and where the refit of a fold failed. The variance was chosen on the
-same folds, so measures of performance from these predictions are optimistic.
+same folds, so measures of performance from these predictions are optimistic. Also \code{control}, the
+control as given, and \code{prior}, the prior as used (after cross-validation, at the selected variance and
+with \code{useCrossValidation = FALSE}), so that \code{fitCyclopsModel(cyclopsData, prior = fit$prior,
+control = fit$control)} refits under the same settings without repeating the cross-validation.
 }
 \description{
 \code{fitCyclopsModel} fits a Cyclops model data object

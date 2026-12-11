@@ -56,7 +56,10 @@
 #' \code{returnCvPredictions = TRUE}, also \code{cvPredictions}: a data frame with the \code{rowId},
 #' \code{fold} and out-of-fold \code{prediction} (on the scale of \code{predict()}) of each data row, in data
 #' order; \code{NA} for rows with weight 0 and where the refit of a fold failed. The variance was chosen on the
-#' same folds, so measures of performance from these predictions are optimistic.
+#' same folds, so measures of performance from these predictions are optimistic. Also \code{control}, the
+#' control as given, and \code{prior}, the prior as used (after cross-validation, at the selected variance and
+#' with \code{useCrossValidation = FALSE}), so that \code{fitCyclopsModel(cyclopsData, prior = fit$prior,
+#' control = fit$control)} refits under the same settings without repeating the cross-validation.
 #'
 #' @references
 #' Suchard MA, Simpson SE, Zorych I, Ryan P, Madigan D.
@@ -560,9 +563,15 @@ fitCyclopsModel <- function(cyclopsData,
     fit$seed <- control$seed
     fit$selectorType <- control$selectorType
     fit$hasLowerBounds <- length(lowerBounds) > 0 && any(is.finite(lowerBounds))
+    # The settings of this fit, for a refit that keeps them (getCyclopsProfileLogLikelihood()): the control as given,
+    # and the prior as used, at the variance cross-validation selected
+    fit$control <- givenControl
+    fit$prior <- prior
 
     if (prior$useCrossValidation) {
         fit$cvRepetitions <- control$cvRepetitions
+        fit$prior$useCrossValidation <- FALSE
+        fit$prior$variance <- fit$variance
     }
 
     class(fit) <- "cyclopsFit"
@@ -1906,9 +1915,19 @@ getCyclopsProfileLogLikelihood <- function(object,
     }
 
     logLik <- .cyclopsGetLogLikelihood(object$interface)
-    if (is.na(logLik)) {
+    if (is.na(logLik)) { # under the fit's own settings; fit objects from before Cyclops 4.0.2 have none: the defaults
+        weights <- object$weights # data order; the data's own weights are used again without them
+        if (!is.null(weights) && !identical(weights, object$cyclopsData$weights)) {
+            order <- object$cyclopsData$sortOrder # back to the order fitCyclopsModel() takes them in
+            weights <- if (is.null(order)) weights else replace(weights, order, weights)
+        } else {
+            weights <- NULL
+        }
         object <- fitCyclopsModel(
             object$cyclopsData,
+            prior = if (is.null(object$prior)) createPrior("none") else object$prior,
+            control = if (is.null(object$control)) createControl() else object$control,
+            weights = weights,
             fixedCoefficients = rep(TRUE, getNumberOfCovariates(object$cyclopsData)))
     }
 

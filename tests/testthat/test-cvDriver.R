@@ -201,3 +201,14 @@ test_that("Cox cross-validation with threads > folds (setSecondOrderThreads) and
                            control = createControl(threads = 4, noiseLevel = "silent"))
     expect_identical(coef(fp4), coef(fp1))
 })
+
+test_that("A fit keeps its control and its prior at the selected variance", {
+    cyclopsData <- simulateLr(nrows = 500, ncovars = 10)
+    prior <- createPrior("laplace", exclude = c(0), useCrossValidation = TRUE)
+    fit <- fitCyclopsModel(cyclopsData, prior = prior, control = cvControl(1, algorithm = "ccd"))
+    expect_equal(fit$control$algorithm, "ccd")
+    expect_false(fit$prior$useCrossValidation)
+    expect_identical(fit$prior$variance, fit$variance)
+    refit <- fitCyclopsModel(cyclopsData, prior = fit$prior, control = fit$control)
+    expect_equal(coef(refit), coef(fit), tolerance = 1e-5)
+})
