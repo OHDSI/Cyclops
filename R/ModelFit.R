@@ -1808,6 +1808,10 @@ confint.cyclopsFit <- function(object, parm, level = 0.95, #control,
     if (is.null(prof) && convergenceType != 1 && any(hessianDiagonal[!divergent] >= maximumCurvature)) {
 
         .cyclopsSetConvergenceType(object$interface, "lange")
+        # for this call only: later refits on the fit, which shares the interface, keep its criterion (the names of
+        # ConvergenceType, in order)
+        on.exit(.cyclopsSetConvergenceType(object$interface, c("gradient", "lange", "mittal", "onestep", "zhang", "kkt",
+                                                               "gap")[convergenceType + 1]), add = TRUE)
         newFit <- .cyclopsFitModel(object$cyclopsData$cyclopsInterfacePtr)
         newHessianDiagonal <- .cyclopsGetLogLikelihoodHessianDiagonal(object$cyclopsData$cyclopsInterfacePtr,
                                                                       parm)
