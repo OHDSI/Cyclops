@@ -1807,14 +1807,20 @@ confint.cyclopsFit <- function(object, parm, level = 0.95, #control,
     # at its limit a divergent coefficient's curvature is 0, and the profile gives it its one bound
     if (is.null(prof) && convergenceType != 1 && any(hessianDiagonal[!divergent] >= maximumCurvature)) {
 
-        .cyclopsSetConvergenceType(object$interface, "lange")
-        # for this call only: later refits on the fit, which shares the interface, keep its criterion (the names of
-        # ConvergenceType, in order)
-        on.exit(.cyclopsSetConvergenceType(object$interface, c("gradient", "lange", "mittal", "onestep", "zhang", "kkt",
-                                                               "gap")[convergenceType + 1]), add = TRUE)
-        newFit <- .cyclopsFitModel(object$cyclopsData$cyclopsInterfacePtr)
-        newHessianDiagonal <- .cyclopsGetLogLikelihoodHessianDiagonal(object$cyclopsData$cyclopsInterfacePtr,
-                                                                      parm)
+        if (convergenceType == 6 && object$return_flag == "SUCCESS") {
+            # a fit that stopped on the "gap" criterion is already nearer its optimum than "lange" asks: a refit under
+            # it moves nothing that matters, and under algorithm = "auto" runs Newton phases that cannot stop
+            newHessianDiagonal <- hessianDiagonal
+        } else {
+            .cyclopsSetConvergenceType(object$interface, "lange")
+            # for this call only: later refits on the fit, which shares the interface, keep its criterion (the names
+            # of ConvergenceType, in order)
+            on.exit(.cyclopsSetConvergenceType(object$interface, c("gradient", "lange", "mittal", "onestep", "zhang",
+                                                                   "kkt", "gap")[convergenceType + 1]), add = TRUE)
+            newFit <- .cyclopsFitModel(object$cyclopsData$cyclopsInterfacePtr)
+            newHessianDiagonal <- .cyclopsGetLogLikelihoodHessianDiagonal(object$cyclopsData$cyclopsInterfacePtr,
+                                                                          parm)
+        }
 
         if (isTRUE(any(newHessianDiagonal > 0))) {
             warning("Cannot estimate confidence interval for positive-curvature log-likelihood function")

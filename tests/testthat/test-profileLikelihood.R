@@ -325,12 +325,33 @@ test_that("Check confint refits a nearly flat fit under \"lange\" for that call 
     frame <- data.frame(x1 = rnorm(1000), x2 = rnorm(1000) * 1e-3) # x2's curvature, about -2e-4, is flatter than -1e-3
     frame$y <- rbinom(1000, 1, plogis(-0.5 + 0.8 * frame$x1 + 300 * frame$x2))
     data <- createCyclopsData(y ~ x1 + x2, data = frame, modelType = "lr")
-    for (algorithm in c("auto", "ccd")) {
-        fit <- fitCyclopsModel(data, control = createControl(algorithm = algorithm))
-        type <- .cyclopsGetConvergenceType(fit$interface)
-        ci <- confint(fit, parm = c("x1", "x2"))
-        expect_true(all(ci[, 2] < coef(fit)[c("x1", "x2")] & coef(fit)[c("x1", "x2")] < ci[, 3]), info = algorithm)
-        # the interface, which the fit shares, is again under the fit's criterion; it stayed under "lange"
-        expect_equal(.cyclopsGetConvergenceType(fit$interface), type, info = algorithm)
+    # under "ccd" (a fit under "gap" is not refit: see the next test)
+    fit <- fitCyclopsModel(data, control = createControl(algorithm = "ccd"))
+    type <- .cyclopsGetConvergenceType(fit$interface)
+    ci <- confint(fit, parm = c("x1", "x2"))
+    expect_true(all(ci[, 2] < coef(fit)[c("x1", "x2")] & coef(fit)[c("x1", "x2")] < ci[, 3]))
+    # the interface, which the fit shares, is again under the fit's criterion; it stayed under "lange"
+    expect_equal(.cyclopsGetConvergenceType(fit$interface), type)
+})
+
+test_that("Check confint does not refit a nearly flat fit that stopped on the \"gap\" criterion", {
+    set.seed(4)
+    frame <- data.frame(x1 = rnorm(1000), x2 = rnorm(1000) * 1e-3, x3 = rnorm(1000)) # x2's curvature is about -2e-4
+    frame$y <- rbinom(1000, 1, plogis(-0.5 + 0.8 * frame$x1 + 300 * frame$x2 + 0.3 * frame$x3))
+    data <- createCyclopsData(y ~ x1 + x2 + x3, data = frame, modelType = "lr")
+    # a certified stop, and the estimated stop of a Laplace fit
+    priors <- list(none = createPrior("none"),
+                   laplace = createPrior("laplace", variance = 0.05, exclude = c("(Intercept)", "x2")))
+    for (name in names(priors)) {
+        gap <- fitCyclopsModel(data, prior = priors[[name]], control = createControl(noiseLevel = "quiet"))
+        expect_equal(gap$return_flag, "SUCCESS", info = name)
+        # a refit under "lange" printed the fit's prior, and under Laplace "Newton steps stopped" about 25 times
+        output <- capture.output(ci <- confint(gap, parm = "x2"))
+        expect_false(any(grepl("Using prior|Newton steps stopped", output)), info = name)
+        expect_equal(.cyclopsGetConvergenceType(gap$interface), 6, info = name)
+        # as from a "ccd" fit, which is refit, to the tolerance of the profile's search
+        ccd <- fitCyclopsModel(data, prior = priors[[name]],
+                               control = createControl(algorithm = "ccd", noiseLevel = "quiet"))
+        expect_equal(ci[, 2:3], confint(ccd, parm = "x2")[, 2:3], tolerance = 1e-3, info = name)
     }
 })

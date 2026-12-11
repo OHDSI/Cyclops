@@ -446,6 +446,11 @@ Changes:
    `maximumCurvature`) under `convergenceType = "lange"` for that call only. The interface the fit shares stayed under
    `"lange"`, so later profiles and `confint()` calls on the fit ran under it, under `algorithm = "auto"` without
    its certified stop
+69. `confint()` no longer refits a nearly flat fit (see 68) that stopped on the `"gap"` criterion (a `"SUCCESS"` fit
+   under the default `algorithm = "auto"`), which is already nearer its optimum than `"lange"` asks: the refit moved
+   its intervals by at most 1.2e-5 in tests, within the profile's tolerance of 1e-3, and took up to 1.7 s, running
+   under a Laplace prior to `maxIterations` with "Newton steps stopped; continuing with coordinate descent" printed
+   about 25 times when `noiseLevel` was not `"silent"`. The check for positive curvature uses the fit's own curvature
 
 Cyclops v3.8.0
 ==============
