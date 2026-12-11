@@ -9,6 +9,7 @@
 standalone/build/**
 src/**/*.o
 src/**/*.o-*
+src/**/*.d
 src/*.so
 src/*.dll
 CMakeCache.txt

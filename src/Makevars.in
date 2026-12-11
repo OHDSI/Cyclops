@@ -1,6 +1,6 @@
 PKG_CPPFLAGS = -I. -Icyclops -DR_BUILD -DDOUBLE_PRECISION
 
-PKG_CXXFLAGS = -g1
+PKG_CXXFLAGS = -g1 -MMD -MP
 
 OBJECTS.cyclops = \
     cyclops/CcdInterface.o \
@@ -52,3 +52,9 @@ OBJECTS = $(OBJECTS.cyclops) $(OBJECTS.drivers) \
           $(OBJECTS.engine) $(OBJECTS.utils) \
           $(OBJECTS.threads) $(OBJECTS.R) \
           $(OBJECTS.priors) $(OBJECTS.io)
+
+# An object also depends on the headers it includes, which -MMD lists in a .d file beside it (with -MP a deleted
+# header does not stop the build); an in-place R CMD INSTALL reused objects compiled against older headers. R names
+# no goal, so the first target is the default one: keep it the library's, ahead of the included rules
+all: $(SHLIB)
+-include $(OBJECTS:.o=.d)
