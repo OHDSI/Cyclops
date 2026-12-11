@@ -426,6 +426,11 @@ Changes:
    returned for its empty log-file name, and read past the last column
 64. Cyclops compiles against RcppEigen 0.5 (Eigen 5) without deprecation warnings: the SVDs of the Newton-CG
    preconditioner take their options as a template parameter there, and as a constructor argument with Eigen 3.4
+65. a fit with every coefficient fixed and a `NaN` log likelihood is `ILLCONDITIONED` under `algorithm = "auto"` and
+   `"newton"`, as under `"ccd"`; it was `SUCCESS`. `getCyclopsProfileLogLikelihood(bounds = )` refits such a state (an
+   ill-conditioned fit, such as a SelfControlledCaseSeries model it profiles before checking `return_flag`) with
+   every coefficient fixed under the default control, and so stopped with "missing value where TRUE/FALSE needed";
+   it again warns and returns `NULL`, as in Cyclops 3.7
 
 Cyclops v3.8.0
 ==============

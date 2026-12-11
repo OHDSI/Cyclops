@@ -150,6 +150,24 @@ start, length, event, x1, x2
                    "Failing to compute likelihood at entire initial grid")
 })
 
+test_that("Check adaptive profiling from a NaN log likelihood warns instead of failing", {
+    outcomes <- data.frame(rowId = 1:8, stratumId = rep(1:4, each = 2), y = c(1, 0, 0, 1, 1, 1, 0, 2),
+                           time = c(2, 3, 1, 4, 2, 2, 3, 1))
+    covariates <- data.frame(rowId = c(1, 3, 5, 6, 8, 2, 4, 7), stratumId = c(1, 2, 3, 3, 4, 1, 2, 4),
+                             covariateId = c(1, 1, 1, 1, 1, 2, 2, 2), covariateValue = c(1, 1, 1, 2, 1, 1, 2, 1))
+    data <- convertToCyclopsData(outcomes, covariates, modelType = "cpr", addIntercept = FALSE, quiet = TRUE)
+    # With every coefficient fixed, a NaN log likelihood is ILLCONDITIONED under every algorithm
+    for (algorithm in c("auto", "ccd")) {
+        fit <- fitCyclopsModel(data, startingCoefficients = c(NaN, NaN), fixedCoefficients = c(TRUE, TRUE),
+                               control = createControl(algorithm = algorithm))
+        expect_equal(fit$return_flag, "ILLCONDITIONED", info = algorithm)
+    }
+    # getCyclopsProfileLogLikelihood() refits a NaN state with every coefficient fixed under the default control
+    # ("auto"); a SUCCESS there sent the NaN estimate to the bounds check and stopped with an error
+    expect_warning(profile <- getCyclopsProfileLogLikelihood(fit, parm = 1, bounds = c(-2.3, 2.3)),
+                   "Failing to compute likelihood at entire initial grid")
+    expect_null(profile)
+})
 
 test_that("Check adaptive profiling refines only within maxDrop of the maximum", {
     set.seed(123)

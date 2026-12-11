@@ -1872,7 +1872,8 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	convergenceReport.algorithm = "ccd";
 	convergenceReport.tauEff = (convergenceType == GAP) ? context.tauEff : NAN;
 	if (context.F.empty()) {
-		lastReturnFlag = SUCCESS;
+		const double logLikelihood = getLogLikelihood(); // as under CCD, a NaN objective is ill-conditioned
+		lastReturnFlag = (logLikelihood != logLikelihood) ? ILLCONDITIONED : SUCCESS;
 		return;
 	}
 	if (context.allNormal) {
