@@ -321,6 +321,10 @@ public:
 	// Unpenalized coefficients whose likelihood is monotone (separation, Newton plan 2.7 and D5), as indices
 	const std::vector<int>& getDivergentCoefficients() const { return divergentCoefficients; }
 
+	// +1 / -1 when coefficient j is held at its divergent limit (towards +Inf / -Inf), else 0. Read from its value:
+	// the divergent coefficients of the last update() leave out a coefficient a profile refit held fixed
+	int getDivergentSide(int j) const;
+
 	// Groups of exact-duplicate columns merged in the last fit (Newton plan 2.8), representative first
 	const std::vector<std::vector<int>>& getAliasedColumns() const { return aliasGroups; }
 

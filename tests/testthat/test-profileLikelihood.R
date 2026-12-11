@@ -319,3 +319,18 @@ test_that("Check confint does not depend on the number of threads", {
     })
     expect_identical(cis[[1]], cis[[2]])
 })
+
+test_that("Check confint refits a nearly flat fit under \"lange\" for that call only", {
+    set.seed(4)
+    frame <- data.frame(x1 = rnorm(1000), x2 = rnorm(1000) * 1e-3) # x2's curvature, about -2e-4, is flatter than -1e-3
+    frame$y <- rbinom(1000, 1, plogis(-0.5 + 0.8 * frame$x1 + 300 * frame$x2))
+    data <- createCyclopsData(y ~ x1 + x2, data = frame, modelType = "lr")
+    for (algorithm in c("auto", "ccd")) {
+        fit <- fitCyclopsModel(data, control = createControl(algorithm = algorithm))
+        type <- .cyclopsGetConvergenceType(fit$interface)
+        ci <- confint(fit, parm = c("x1", "x2"))
+        expect_true(all(ci[, 2] < coef(fit)[c("x1", "x2")] & coef(fit)[c("x1", "x2")] < ci[, 3]), info = algorithm)
+        # the interface, which the fit shares, is again under the fit's criterion; it stayed under "lange"
+        expect_equal(.cyclopsGetConvergenceType(fit$interface), type, info = algorithm)
+    }
+})
