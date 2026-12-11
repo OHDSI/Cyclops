@@ -5,6 +5,7 @@ standalone
 .csettings
 \.o$
 \.o-*$
+^src/.*\.d$
 \.so$
 papers
 .git

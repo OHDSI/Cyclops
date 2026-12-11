@@ -1,5 +1,7 @@
 PKG_CPPFLAGS = -I. -Icyclops -DR_BUILD -DWIN_BUILD -DDOUBLE_PRECISION -DRCPP_PARALLEL_USE_TBB=1
 
+PKG_CXXFLAGS = -MMD -MP
+
 # PKG_LIBS += $(shell "${R_HOME}/bin${R_ARCH_BIN}/Rscript.exe" \
 #			-e "RcppParallel::RcppParallelLibs()")
 
@@ -36,3 +38,9 @@ SOURCES = $(wildcard *.cpp cyclops/*.cpp cyclops/drivers/*.cpp cyclops/engine/*.
 #			$(OBJECTS.engine) $(OBJECTS.utils)
 
 OBJECTS = $(SOURCES:.cpp=.o)
+
+# An object also depends on the headers it includes, which -MMD lists in a .d file beside it (with -MP a deleted
+# header does not stop the build); an in-place R CMD INSTALL reused objects compiled against older headers. R names
+# no goal, so the first target is the default one: keep it the library's, ahead of the included rules
+all: $(SHLIB)
+-include $(OBJECTS:.o=.d)
