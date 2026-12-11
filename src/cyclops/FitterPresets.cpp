@@ -6,6 +6,7 @@
 
 #include "FitterPresets.h"
 
+#include <cmath>
 #include <stdexcept>
 
 namespace bsccs {
@@ -185,6 +186,7 @@ ResolvedControl resolve(Working w, std::vector<std::string>& warnings) {
 	r.cvMaxIterations = c.cvMaxIterations;
 	r.cvMinIterations = *c.cvMinIterations;
 	r.cvSearchDirection = *c.cvSearchDirection;
+	r.cvUpStep = (c.fitter == "legacy") ? 10.0 : std::sqrt(10.0);
 	r.cvRefine = *c.cvRefine;
 	r.cvNullModelBound = *c.cvNullModelBound;
 	r.cvWarmStart = *c.cvWarmStart;
