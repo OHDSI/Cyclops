@@ -2025,7 +2025,10 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 	};
 	if (!kktGuided && !context.bounded) prepareNewton(); // (bounded fits take no Newton steps: no cost, no budget refusal)
 
-	const int warmStart = context.anyLaplace ? 10 : 3; // 2.4 step 2: 10 when Laplace coordinates screen
+	// 2.4 step 2: 10 cycles when Laplace coordinates screen on the Newton-first path; under kkt-guided active-set
+	// cycling, each cycle counter increment is already a full sweep (up to activeSetEvery cycles) and rent-then-buy
+	// gates Newton entry separately
+	const int warmStart = (context.anyLaplace && !kktGuided) ? 10 : 3;
 	const int stopFrom = 3; // stop tests start after 3 cycles even when Newton waits for the longer warm start
 	bool newtonPhase = false;
 	int phaseIterations = 0;
@@ -2403,12 +2406,13 @@ void CyclicCoordinateDescent::findModeGap(const std::function<void()>& cycle, in
 				const double decades = (std::isfinite(bound) && bound > context.tauEff) ?
 					std::max(1.0, std::ceil(std::log10(bound / context.tauEff) / (context.dualEligible ? 1.0 : 2.0))) : 1.0;
 				const double ccdCycles = std::isfinite(bound) ? decades * decadeCycles : std::numeric_limits<double>::infinity();
-				const bool canNewton = algorithmType == AlgorithmType::AUTO && cycles >= suppressUntil && !saturated() &&
+				const bool canAffordNewton = affordable(2.0 * newtonFloorCycles);
+				const bool canNewton = canAffordNewton && algorithmType == AlgorithmType::AUTO &&
+					cycles >= suppressUntil && !saturated() &&
 					(!context.anyLaplace || proxFitsDense(workingSet(), false));
-				const double newtonCycles = (canNewton && affordable(2.0 * newtonFloorCycles)) ? 2.0 * newtonIterationCycles() :
+				const double newtonCycles = canNewton ? 2.0 * newtonIterationCycles() :
 					std::numeric_limits<double>::infinity();
-				if (algorithmType == AlgorithmType::AUTO && cycles >= suppressUntil && !saturated() && !canNewton &&
-						affordable(2.0 * newtonFloorCycles)) {
+				if (canAffordNewton && algorithmType == AlgorithmType::AUTO && cycles >= suppressUntil && !saturated() && !canNewton) {
 					// (the budget kept prox-Newton off: recorded when Newton steps would have run here)
 					const double refused = unrecordedRefusal();
 					if (refused > 0.0) {

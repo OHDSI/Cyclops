@@ -1004,3 +1004,87 @@ def test_lower_bound_default_control_certifies_large_laplace():
     assert res_r.convergence["certified"] == 1.0
     assert 0.0 <= res_r.convergence["gapEstimate"] <= res_r.convergence["tauEff"]
     assert np.all(res_r.coefficients[1:] >= 0.0)
+
+
+def test_wide_l1_lr_cv_kkt_guided_folds_thread_invariant_and_certified():
+    """Wide (P >= 1000) L1 lr default CV folds use kkt-guided active-set CCD while
+    preserving thread bit-exactness and a certified gap <= 1e-6 final fit."""
+    from scipy import sparse
+
+    rng = np.random.default_rng(505)
+    n, p = 1000, 1100
+    rows_l, cols_l = [], []
+    for j in range(p):
+        prev = 0.15 if j < 12 else 0.025
+        k = max(2, int(rng.binomial(n, prev)))
+        r = np.sort(rng.choice(n, size=k, replace=False))
+        rows_l.append(r)
+        cols_l.append(np.full(k, j, dtype=np.int64))
+    rows = np.concatenate(rows_l)
+    cols = np.concatenate(cols_l)
+    X = sparse.csc_matrix(
+        (np.ones(len(rows), dtype=float), (rows, cols)), shape=(n, p)
+    )
+    beta = np.zeros(p)
+    beta[:12] = np.tile([1.4, -1.3], 6)
+    eta = -0.6 + X @ beta
+    y = rng.binomial(1, 1.0 / (1.0 + np.exp(-eta)), size=n).astype(float)
+
+    data = CyclopsData.from_arrays(X, y, "lr", add_intercept=True)
+    prior = Prior("laplace", variance="cv", exclude=[0])
+    f1 = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            cv_search="auto", fold=3, seed=17, starting_variance=0.01, threads=1
+        ),
+    ).fit()
+    f3 = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            cv_search="auto", fold=3, seed=17, starting_variance=0.01, threads=3
+        ),
+    ).fit()
+    assert f1.converged and f3.converged
+    assert np.count_nonzero(f1.coefficients[1:]) >= 8
+    assert f1.variance == f3.variance
+    assert np.array_equal(f1.coefficients, f3.coefficients)
+    assert bool(f1.convergence["certified"])
+    assert f1.convergence["certificate"] == "dual"
+    assert f1.convergence["gapEstimate"] <= f1.convergence["tauEff"]
+
+    # Non-vacuous check: kkt-guided folds diverge from Newton-first (active_set_every=0)
+    # and explicit certified gap folds while matching selected variance closely
+    no_active = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            cv_search="auto",
+            fold=3,
+            seed=17,
+            starting_variance=0.01,
+            active_set_every=0,
+            threads=1,
+        ),
+    ).fit()
+    explicit = CyclopsModel(
+        data,
+        prior=prior,
+        control=Control(
+            cv_search="auto",
+            fold=3,
+            seed=17,
+            starting_variance=0.01,
+            cv_convergence="gap",
+            cv_tolerance=1e-5,
+            threads=1,
+        ),
+    ).fit()
+    assert no_active.converged and explicit.converged
+    v1 = f1.variance[0]
+    v_no = no_active.variance[0]
+    v_exp = explicit.variance[0]
+    assert v1 != v_no
+    assert abs(v1 - v_no) <= 5e-3 * max(1.0, v_no)
+    assert abs(v1 - v_exp) <= 5e-3 * max(1.0, v_exp)

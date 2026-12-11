@@ -201,3 +201,172 @@ test_that("Cox cross-validation with threads > folds (setSecondOrderThreads) and
                            control = createControl(threads = 4, noiseLevel = "silent"))
     expect_identical(coef(fp4), coef(fp1))
 })
+
+test_that("Wide L1 lr default CV folds use kkt-guided path, stay thread-invariant, and keep final fit certified", {
+    withr::local_seed(505, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    n <- 1200
+    p <- 1100 # >= activeSetMinCovariates (1000) so activeSetEvery = 10 activates
+    # Sparse binary covariates plus a block of near-duplicate correlated columns (0.95 overlap)
+    # Give signal columns higher prevalence (0.15) so the selected model has a non-trivial active support
+    sig <- c(1L, seq(10L, 120L, by = 10L))
+    prev <- rep(0.025, p)
+    prev[sig] <- 0.15
+    nnzPerCol <- pmax(2L, rbinom(p, n, prev))
+    rows <- unlist(lapply(nnzPerCol, function(k) sort(sample.int(n, k))), use.names = FALSE)
+    cols <- rep(seq_len(p), nnzPerCol)
+    # Replace cols 2..5 with near-duplicates of col 1
+    base1 <- rows[cols == 1L]
+    keep <- cols > 5L
+    extraRows <- list(base1)
+    extraCols <- list(rep(1L, length(base1)))
+    for (j in 2:5) {
+        s <- sort(unique(c(base1[runif(length(base1)) < 0.95], sample.int(n, 3))))
+        extraRows[[j]] <- s
+        extraCols[[j]] <- rep(j, length(s))
+    }
+    allRows <- c(unlist(extraRows, use.names = FALSE), rows[keep])
+    allCols <- c(unlist(extraCols, use.names = FALSE), cols[keep])
+    ord <- order(allRows, allCols)
+    allRows <- allRows[ord]
+    allCols <- allCols[ord]
+    w <- rep(c(1.4, -1.3), length.out = length(sig))
+    eta <- rep(-0.6, n)
+    for (k in seq_along(sig)) {
+        idx <- allRows[allCols == sig[k]]
+        eta[idx] <- eta[idx] + w[k]
+    }
+    y <- rbinom(n, 1, plogis(eta))
+    cd <- convertToCyclopsData(data.frame(rowId = seq_len(n), y = y),
+                               data.frame(rowId = allRows, covariateId = allCols, covariateValue = 1),
+                               modelType = "lr", quiet = TRUE)
+    prior <- createPrior("laplace", exclude = c(0), useCrossValidation = TRUE)
+    folds <- data.frame(rowId = seq_len(n), fold = rep(1:3, length.out = n))
+
+    # 1. Bit-exact across threads on default CV folds (kkt-guided L1 path)
+    f1 <- fitCyclopsModel(cd, prior = prior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                          control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                  threads = 1, noiseLevel = "silent"))
+    f2 <- fitCyclopsModel(cd, prior = prior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                          control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                  threads = 2, noiseLevel = "silent"))
+    expect_equal(f1$return_flag, "SUCCESS")
+    expect_gt(sum(coef(f1)[-1] != 0), 8)
+    expect_identical(f2$variance, f1$variance)
+    expect_identical(coef(f2), coef(f1))
+
+    # 2. Final full-data fit remains certified to gap <= 1e-6 (not stopped at fold kkt tolerance)
+    expect_true(isTRUE(f1$convergence$certified))
+    expect_equal(f1$convergence$certificate, "dual")
+    expect_lte(f1$convergence$gapEstimate, f1$convergence$tauEff)
+
+    # 3. Non-vacuous check: kkt-guided folds (activeSetEvery = 10) actually diverge from Newton-first
+    #    (activeSetEvery = 0) and explicit certified gap folds, while matching their selected variance closely
+    noActive <- fitCyclopsModel(cd, prior = prior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                                control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                        activeSetEvery = 0, threads = 1, noiseLevel = "silent"))
+    explicit <- fitCyclopsModel(cd, prior = prior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                                control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                        cvConvergenceType = "gap", cvTolerance = 1E-5,
+                                                        threads = 1, noiseLevel = "silent"))
+    expect_false(identical(f1$variance, noActive$variance))
+    expect_equal(f1$variance, noActive$variance, tolerance = 5E-3)
+    expect_equal(f1$variance, explicit$variance, tolerance = 5E-3)
+    expect_equal(f1$log_likelihood, explicit$log_likelihood, tolerance = 1E-2)
+
+    # 4. returnCvPredictions = TRUE refits at the selected variance stay certified (matching fixed-variance
+    #    fold refits to tight tolerance) and bit-exact across threads
+    pred1 <- fitCyclopsModel(cd, prior = prior, forceNewObject = TRUE, warnings = FALSE,
+                             returnCvPredictions = TRUE, cvFolds = folds,
+                             control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                     threads = 1, noiseLevel = "silent"))
+    pred2 <- fitCyclopsModel(cd, prior = prior, forceNewObject = TRUE, warnings = FALSE,
+                             returnCvPredictions = TRUE, cvFolds = folds,
+                             control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                     threads = 2, noiseLevel = "silent"))
+    refPred <- fitCyclopsModel(cd, prior = createPrior("laplace", variance = pred1$variance, exclude = c(0)),
+                               forceNewObject = TRUE, warnings = FALSE,
+                               returnCvPredictions = TRUE, cvFolds = folds,
+                               control = createControl(threads = 1, noiseLevel = "silent"))
+    expect_identical(pred1$variance, f1$variance)
+    expect_identical(coef(pred1), coef(f1))
+    expect_identical(pred2$variance, pred1$variance)
+    expect_identical(pred2$cvPredictions$prediction, pred1$cvPredictions$prediction)
+    expect_equal(pred1$cvPredictions$prediction, refPred$cvPredictions$prediction, tolerance = 1E-5)
+
+    # 5. Elastic-net (both L1 and L2) wide lr CV also activates kkt-guided folds, stays thread-invariant,
+    #    and meets gap tolerance on the final fit
+    enPrior <- createPrior("elasticnet", laplaceFraction = 0.5, exclude = c(0), useCrossValidation = TRUE)
+    en1 <- fitCyclopsModel(cd, prior = enPrior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                           control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                   threads = 1, noiseLevel = "silent"))
+    en2 <- fitCyclopsModel(cd, prior = enPrior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                           control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                   threads = 2, noiseLevel = "silent"))
+    expect_equal(en1$return_flag, "SUCCESS")
+    expect_lte(en1$convergence$gapEstimate, en1$convergence$tauEff)
+    expect_identical(en2$variance, en1$variance)
+    expect_identical(coef(en2), coef(en1))
+})
+
+test_that("Wide L1 plr default CV uses kkt-guided active-set folds only with plrCostModel = 'lr'", {
+    withr::local_seed(606, .rng_kind = "Mersenne-Twister", .rng_normal_kind = "Inversion", .rng_sample_kind = "Rejection")
+    n <- 500
+    p <- 1005 # >= activeSetMinCovariates (1000) so activeSetEvery = 10 activates by default
+    intervals <- 3L
+    sig <- seq_len(12L)
+    prev <- rep(0.015, p)
+    prev[sig] <- 0.20
+    nnzPerCol <- pmax(2L, rbinom(p, n, prev))
+    rows <- unlist(lapply(nnzPerCol, function(k) sort(sample.int(n, k))), use.names = FALSE)
+    cols <- rep(seq_len(p), nnzPerCol)
+    w <- rep(c(1.3, -1.2), length.out = length(sig))
+    etaBase <- rep(-1.5, n)
+    for (k in seq_along(sig)) {
+        idx <- rows[cols == sig[k]]
+        etaBase[idx] <- etaBase[idx] + w[k]
+    }
+    tIdx <- integer(n)
+    y <- integer(n)
+    for (i in seq_len(n)) {
+        for (k in seq_len(intervals)) {
+            if (rbinom(1, 1, plogis(etaBase[i] + 0.15 * (k - 1L))) == 1L) {
+                tIdx[i] <- k
+                y[i] <- 1L
+                break
+            }
+        }
+        if (y[i] == 0L) tIdx[i] <- intervals
+    }
+    subjects <- data.frame(rowId = seq_len(n), entry = 1L, exit = tIdx, y = y)
+    timeBasis <- data.frame(interval = seq_len(intervals), covariateId = p + 1L,
+                            covariateValue = seq_len(intervals) / intervals)
+    plrData <- convertToCyclopsData(subjects,
+                                    data.frame(rowId = rows, covariateId = cols, covariateValue = 1),
+                                    modelType = "plr", timeBasis = timeBasis, quiet = TRUE)
+    prior <- createPrior("laplace", exclude = c(0), useCrossValidation = TRUE)
+    folds <- data.frame(rowId = seq_len(n), fold = rep(1:3, length.out = n))
+
+    # Default plr (plrCostModel = "plr") keeps Newton-first (identical to explicit activeSetEvery = 0)
+    plrDef <- fitCyclopsModel(plrData, prior = prior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                              control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                      threads = 1, noiseLevel = "silent"))
+    plrDefOff <- fitCyclopsModel(plrData, prior = prior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                                 control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                         activeSetEvery = 0, threads = 1, noiseLevel = "silent"))
+    expect_identical(plrDef$variance, plrDefOff$variance)
+    expect_identical(coef(plrDef), coef(plrDefOff))
+
+    # plr with plrCostModel = "lr" activates kkt-guided active-set folds and certifies final fit
+    plrLr <- fitCyclopsModel(plrData, prior = prior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                             control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                     plrCostModel = "lr", threads = 1, noiseLevel = "silent"))
+    plrLrOff <- fitCyclopsModel(plrData, prior = prior, forceNewObject = TRUE, warnings = FALSE, cvFolds = folds,
+                                control = createControl(cvType = "auto", startingVariance = 0.01,
+                                                        activeSetEvery = 0, plrCostModel = "lr",
+                                                        threads = 1, noiseLevel = "silent"))
+    expect_equal(plrLr$return_flag, "SUCCESS")
+    expect_true(isTRUE(plrLr$convergence$certified))
+    expect_equal(plrLr$convergence$certificate, "dual")
+    expect_false(identical(plrLr$variance, plrLrOff$variance))
+    expect_equal(plrLr$variance, plrLrOff$variance, tolerance = 5E-3)
+})
