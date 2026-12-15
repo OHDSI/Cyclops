@@ -511,6 +511,12 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
+82. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
+   `rowId` instead of `covariateId` loaded as one covariate per value, and the fit returned `SUCCESS` with wrong
+   coefficients and no message: with 200 rows and 2 covariates, 401 coefficients instead of 3. Outcomes with an
+   unsorted `stratumId` stopped with "All columns must be sorted first by stratumId". Outcomes not in `rowId` order
+   are now sorted, so `predict()` returns them, and `fitCyclopsModel(weights = )` takes them, in that order (within
+   strata, if given), as for `"lr"` and `"clr"`
 
 Cyclops v3.8.0
 ==============
