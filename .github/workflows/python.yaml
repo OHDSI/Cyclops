@@ -62,6 +62,12 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      - name: Drop Microsoft's apt sources (Linux)
+        if: runner.os == 'Linux'
+        # The runner image lists Microsoft's package repository, which these jobs do not use. When it fails (403, or
+        # "no longer signed"), apt-get update fails with it, so drop it before any apt step.
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -print -delete
+
       - name: Install Eigen (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
@@ -88,6 +94,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Drop Microsoft's apt sources
+        # The runner image lists Microsoft's package repository, which these jobs do not use. When it fails (403, or
+        # "no longer signed"), apt-get update fails with it, so drop it before any apt step.
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -print -delete
 
       - uses: r-lib/actions/setup-r@v2
         with:
