@@ -534,6 +534,12 @@ Changes:
    in `createCyclopsData()`, in `convertToCyclopsData()` and, for data loaded through SQL, when the model is fit.
    The data were built without an error, and `fitCyclopsModel()` then crashed R. In Python,
    `CyclopsData.from_arrays()` and `CyclopsModel()` raise an error too
+86. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
+   `rowId` instead of `covariateId` loaded as one covariate per value, and the fit returned `SUCCESS` with wrong
+   coefficients and no message: with 200 rows and 2 covariates, 401 coefficients instead of 3. Outcomes with an
+   unsorted `stratumId` stopped with "All columns must be sorted first by stratumId". Outcomes not in `rowId` order
+   are now sorted, so `predict()` returns them, and `fitCyclopsModel(weights = )` takes them, in that order (within
+   strata, if given), as for `"lr"` and `"clr"`
 
 Cyclops v3.8.0
 ==============
