@@ -497,7 +497,9 @@ Changes:
    other than a fold fit stays `ILLCONDITIONED`
 73. `fitCyclopsModel(warnings = FALSE)` also holds for the refit under `"lange"` of a fit without cross-validation
    that returns `POOR_BLR_STEP` (the refit after cross-validation already passed it on). That refit warned of
-   separation when a separated fit stopped short of its optimum (see 72)
+   separation when a separated fit stopped short of its optimum (see 72). A fit that is refit, with or without
+   cross-validation, also leaves its warning of separation to the refit, so a separated fit no longer warns of the
+   separation twice
 
 Cyclops v3.8.0
 ==============
