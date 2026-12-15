@@ -36,7 +36,7 @@ Changes:
    within each stratum; `lr`: every row with a non-zero value has the same outcome, by sign) is detected
    before fitting and held at its limit while the other coefficients are fit, which then equal those of
    the limiting model. With no prior on any coefficient the fit is `ILLCONDITIONED`; otherwise it has the flag
-   of the fit of the other coefficients (see 71). Either way the divergent coefficients stay at their limit (so
+   of the fit of the other coefficients (see 72). Either way the divergent coefficients stay at their limit (so
    the log likelihood, profiles and the other coefficients' `confint()` are those of the limiting model), the
    fit warns, and `fit$divergentCoefficients` names them; `confint()` returns `NA` for them in an
    `ILLCONDITIONED` fit.
@@ -481,7 +481,7 @@ Changes:
    `returnCvPredictions = TRUE` are fits of that prior too, so the predictions of a separated fold stay `NA`, as
    without cross-validation
 72. a separated fit (see 8) keeps the flag of the fit of its other coefficients when some free coefficient has a
-   prior, or when it is a fold fit of the cross-validation search (see 70). It was `SUCCESS` unless that fit was
+   prior, or when it is a fold fit of the cross-validation search (see 71). It was `SUCCESS` unless that fit was
    `ILLCONDITIONED`, so one stopped by `maxIterations` or `cvMaxIterations` read as converged, as did fits under the
    coordinate-descent criteria `"gradient"`, `"zhang"`, `"kkt"` and `"gap"` that reached their default caps on a
    SelfControlledCaseSeries-shaped fit (the default `algorithm = "auto"` converged there and is unchanged). Such fits
@@ -495,6 +495,9 @@ Changes:
    or elastic net) no longer fails it by the sign of the rounding, with or without separation; one excluded from the
    prior can still fail it when its curvature rounds slightly above 0. With no prior on any free coefficient, a fit
    other than a fold fit stays `ILLCONDITIONED`
+73. `fitCyclopsModel(warnings = FALSE)` also holds for the refit under `"lange"` of a fit without cross-validation
+   that returns `POOR_BLR_STEP` (the refit after cross-validation already passed it on). That refit warned of
+   separation when a separated fit stopped short of its optimum (see 72)
 
 Cyclops v3.8.0
 ==============

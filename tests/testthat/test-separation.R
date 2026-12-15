@@ -218,6 +218,11 @@ test_that("a separated fit with a prior is not SUCCESS short of the optimum of i
     gradient <- fit(1, convergenceType = "gradient")
     expect_equal(gradient$return_flag, "SUCCESS")
     expect_equal(coef(gradient)[["2"]], coef(optimum)[["2"]], tolerance = 1e-4)
+    # with warnings = FALSE that refit does not warn of the separation either
+    data <- convertToCyclopsData(outcomes, covariates, modelType = "cpr", addIntercept = FALSE, quiet = TRUE)
+    expect_no_warning(fitCyclopsModel(data, prior = createPrior("laplace", variance = 1, exclude = c(1, 3)),
+                                      control = createControl(algorithm = "ccd", convergenceType = "gradient"),
+                                      warnings = FALSE))
 
     # the kkt swindle's first active set (covariate 3) moves nothing: that POOR_BLR_STEP was made SUCCESS with
     # covariate 2 held at 0, short of its optimum. The fit now goes on to covariate 2, or is not SUCCESS
