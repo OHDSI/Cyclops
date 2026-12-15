@@ -172,7 +172,7 @@ fitCyclopsModel <- function(cyclopsData,
 
     if (!is.null(prior$setHook)) {
 
-        prior$setHook(cyclopsData, warnings) # Call-back
+        prior$setHook(cyclopsData, warnings, prior$variance) # Call-back
 
     } else {
         prior$exclude <- .checkCovariates(cyclopsData, prior$exclude)
@@ -335,12 +335,13 @@ fitCyclopsModel <- function(cyclopsData,
             stop("Must provide a value for each coefficient")
         }
 
+        startingBeta <- startingCoefficients # the engine's, with the offset's 1 first; the refits below take the argument
         if (.cyclopsGetHasOffset(cyclopsData)) {
-            startingCoefficients <- c(1.0, startingCoefficients)
+            startingBeta <- c(1.0, startingCoefficients)
         }
 
-        .cyclopsSetBeta(cyclopsData$cyclopsInterfacePtr, startingCoefficients)
-        .cyclopsSetStartingBeta(cyclopsData$cyclopsInterfacePtr, startingCoefficients)
+        .cyclopsSetBeta(cyclopsData$cyclopsInterfacePtr, startingBeta)
+        .cyclopsSetStartingBeta(cyclopsData$cyclopsInterfacePtr, startingBeta)
     }
 
     if (!is.null(fixedCoefficients) || isTRUE(cyclopsData$hasFixedCoefficients)) {

@@ -41,8 +41,12 @@ createParameterizedPrior <- function(priorType,
         stop("Cannot perform cross validation with a flat prior")
     }
 
-    setHook <- function(cyclopsData, warnings) {
+    setHook <- function(cyclopsData, warnings, variance = NULL) {
         # closure to capture arguments
+        if (!is.null(variance)) { # prior$variance: the parameter values cross-validation selected
+            values <- variance
+        }
+
         if (length(priorType) > 1) {
             if (length(priorType) != getNumberOfCovariates(cyclopsData)) {
                 stop("Length of priors must equal the number of covariates")

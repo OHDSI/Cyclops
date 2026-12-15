@@ -103,3 +103,34 @@ test_that("An offset has no prior: the log prior, penalized profiles and the nul
     reported <- as.numeric(sub(".*null-model variance ([0-9.eE+-]+).*", "\\1", grep("null-model variance", log, value = TRUE)))
     expect_equal(reported / nullVariance, 1, tolerance = 1e-4) # (a ratio: all.equal compares numbers this small absolutely)
 })
+
+test_that("startingCoefficients on data with an offset carry over to the \"lange\" refit after POOR_BLR_STEP", {
+    # The offset is the engine's first coefficient, so the starting values it gets have a 1 in front. The refits
+    # received that longer vector and stopped with "Must provide a value for each coefficient"
+    set.seed(1)
+    n <- 200
+    outcomes <- data.frame(rowId = 1:n, y = rpois(n, 2), time = runif(n, 1, 3))
+    covariates <- data.frame(rowId = rep(1:n, 2), covariateId = rep(1:2, each = n),
+                             covariateValue = rbinom(2 * n, 1, 0.5))
+    covariates <- covariates[covariates$covariateValue != 0, ]
+    covariates <- covariates[order(covariates$rowId, covariates$covariateId), ]
+    data <- function() convertToCyclopsData(outcomes, covariates, modelType = "pr", addIntercept = FALSE, quiet = TRUE)
+
+    # a prior that holds both coefficients at 0: the first cycle moves nothing, so the fit returns POOR_BLR_STEP under
+    # "gradient" and is refit under "lange"
+    fit <- fitCyclopsModel(data(), prior = createPrior("laplace", variance = 1e-8),
+                           control = createControl(algorithm = "ccd", convergenceType = "gradient",
+                                                   noiseLevel = "silent"),
+                           startingCoefficients = c(0, 0), warnings = FALSE)
+    expect_equal(fit$control$convergenceType, "lange")
+    expect_equal(unname(coef(fit, ignoreConvergence = TRUE)), c(0, 0))
+
+    # the same after cross-validation (a grid of the one variance)
+    fit <- fitCyclopsModel(data(), prior = createPrior("laplace", useCrossValidation = TRUE),
+                           control = createControl(algorithm = "ccd", convergenceType = "gradient", cvType = "grid",
+                                                   lowerLimit = 1e-8, upperLimit = 1e-8, gridSteps = 1, fold = 5,
+                                                   seed = 1, noiseLevel = "silent"),
+                           startingCoefficients = c(0, 0), warnings = FALSE)
+    expect_equal(fit$control$convergenceType, "lange")
+    expect_equal(unname(coef(fit, ignoreConvergence = TRUE)), c(0, 0))
+})
