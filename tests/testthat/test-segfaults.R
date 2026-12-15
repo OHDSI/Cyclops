@@ -112,3 +112,55 @@ test_that("strata in the data of models with independent rows do not cause a hea
                               control = control)
     expect_equal(unname(coef(strata)), unname(coef(fit)))
 })
+
+test_that("fgr handles all-zero weights without heap overflow", {
+    n <- 60
+    outcomes <- data.frame(rowId = 1:n, stratumId = rep(1:3, each = n / 3), time = rep((n / 3):1, 3),
+                           y = rep(c(1, 0, 2, 1, 0), n / 5), censorWeights = 1)
+    covariates <- data.frame(rowId = 1:n, stratumId = outcomes$stratumId, covariateId = 1,
+                             covariateValue = sin(1:n))
+    dataPtr <- convertToCyclopsData(outcomes, covariates, modelType = "fgr", quiet = TRUE)
+    prior <- createPrior("normal", variance = 2.0)
+    unweighted <- fitCyclopsModel(dataPtr, prior = prior)
+
+    # All-zero weights must not read past weights[K]
+    zeroFit <- fitCyclopsModel(dataPtr, prior = prior, weights = rep(0, n), warnings = FALSE)
+    expect_equal(zeroFit$estimation$estimate, 0)
+    refit <- fitCyclopsModel(dataPtr, prior = prior, weights = rep(1, n))
+    expect_equal(coef(refit), coef(unweighted))
+
+    # nor must folds without rows, which 3 strata in 5 folds by stratum leave
+    cvFit <- fitCyclopsModel(dataPtr, prior = createPrior("normal", useCrossValidation = TRUE), warnings = FALSE,
+                             control = createControl(selectorType = "byPid", fold = 5, cvRepetitions = 1,
+                                                     minCVData = 1, seed = 1, noiseLevel = "silent"))
+    expect_true(is.finite(cvFit$variance))
+})
+
+test_that("sccs without the time at risk stops instead of reading a null pointer", {
+    n <- 20
+    data <- data.frame(stratumId = rep(1:5, each = 4), rowId = 1:n, y = rep(c(1, 0, 2, 0, 1), 4),
+                       time = rep(c(3, 5, 2, 7), 5), x = cos(1:n))
+    covariates <- data.frame(stratumId = data$stratumId, rowId = 1:n, covariateId = 1, covariateValue = data$x)
+    message <- "need the time at risk"
+
+    expect_error(createCyclopsData(y ~ x + strata(stratumId), data = data, modelType = "sccs"), message)
+    expect_error(createCyclopsData(pid = data$stratumId, y = data$y, dx = Matrix::Matrix(data$x), time = 1:3,
+                                   modelType = "sccs"), message)
+    outcomes <- data[, c("stratumId", "rowId", "y")]
+    expect_error(convertToCyclopsData(outcomes, covariates, modelType = "sccs", addIntercept = FALSE), message)
+    andromeda <- Andromeda::andromeda(outcomes = outcomes, covariates = covariates)
+    expect_error(convertToCyclopsData(andromeda$outcomes, andromeda$covariates, modelType = "sccs",
+                                      addIntercept = FALSE), message)
+    Andromeda::close(andromeda)
+
+    gold <- fitCyclopsModel(createCyclopsData(y ~ x + strata(stratumId), time = data$time, data = data,
+                                              modelType = "sccs"))
+
+    # Data loaded through SQL can get their time after their outcomes
+    sqlData <- createSqlCyclopsData(modelType = "sccs")
+    loadNewSqlCyclopsDataY(sqlData, data$stratumId, data$rowId, data$y)
+    loadNewSqlCyclopsDataX(sqlData, 1, NULL, data$x, name = "x")
+    expect_error(fitCyclopsModel(sqlData), message)
+    loadNewSqlCyclopsDataY(sqlData, y = data$y, time = data$time)
+    expect_equal(coef(fitCyclopsModel(sqlData)), coef(gold))
+})

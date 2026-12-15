@@ -7,7 +7,8 @@
 #'
 #' @param outerGrid     List or data.frame of grid parameters to explore
 #' @param autoPosition  Vector position for auto-search parameter (concatenated into outerGrid)
-#' @param refitAtMaximum Logical: re-fit Cyclops object at maximal cross-validation parameters
+#' @param refitAtMaximum Logical: re-fit Cyclops object at maximal cross-validation parameters by repeating the
+#'                       auto-search of the best grid point; if \code{FALSE}, by one fit without cross-validation
 #' @param cvType        Must equal "auto"
 #' @param initialValue  Initial value for auto-search parameter
 #' @param ...           Additional parameters passed through to \code{\link{createControl}}
@@ -105,8 +106,15 @@ createAutoGridCrossValidationControl <- function(outerGrid,
             maxFit <- fitCyclopsModel(cyclopsData,
                                       prior = priors[[whichMax]],
                                       control = control, ...)
-        } else {
-            maxFit <- gridEvals[[whichMax]]
+        } else { # one fit, without cross-validation: the fit of a later grid point has replaced this one in cyclopsData
+            bestFit <- searchResults[[whichMax]]$fit
+            if (is.null(bestFit$fixedCoefficients)) { # (these keep the values they have in cyclopsData)
+                # a cold start, as the fit after cross-validation has: one at the optimum returns POOR_BLR_STEP
+                .cyclopsSetBeta(cyclopsData$cyclopsInterfacePtr, rep(0, getNumberOfCovariates(cyclopsData)))
+            }
+            maxFit <- fitCyclopsModel(cyclopsData,
+                                      prior = bestFit$prior,
+                                      control = bestFit$control, ...)
         }
 
         maxFit$searchResults <- searchResults
