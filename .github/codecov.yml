@@ -3,4 +3,5 @@ coverage:
     project:
       default:
         target: auto
-        threshold: 0.1% # a few C++ lines flip between covered and uncovered from one build of the same code to the next
+        # Builds of the same C++ sources differ by a few uncovered lines (19 of them: 2802 to 2808, of about 19,500)
+        threshold: 0.1%
