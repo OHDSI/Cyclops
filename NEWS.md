@@ -511,6 +511,9 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
+77. `createAutoGridCrossValidationControl(refitAtMaximum = FALSE)` returns a fit at the selected parameters: one fit,
+   without repeating the cross-validation of the best grid point as `refitAtMaximum = TRUE` does. It returned a list
+   without a fit, only the search results, with the warning "Coercing LHS to a list"
 
 Cyclops v3.8.0
 ==============
