@@ -511,6 +511,13 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
+83. `modelType = "fgr"` no longer reads past the end of its weights when all of them are 0, which could crash R.
+   Cross-validation does this without weights of the user's: `selectorType = "byPid"` with fewer strata than folds
+   leaves folds without rows
+84. `modelType = "sccs"` without the time at risk of each row (`time`, its offset) stops with an error that says so,
+   in `createCyclopsData()`, in `convertToCyclopsData()` and, for data loaded through SQL, when the model is fit.
+   The data were built without an error, and `fitCyclopsModel()` then crashed R. In Python,
+   `CyclopsData.from_arrays()` and `CyclopsModel()` raise an error too
 
 Cyclops v3.8.0
 ==============

@@ -413,6 +413,7 @@ createCyclopsData <- function(formula, sparseFormula, indicatorFormula, modelTyp
         result$debug$time <- time
     }
     class(result) <- "cyclopsData"
+    .checkSccsTime(result)
 
     if (!is.null(startTime)) {
         .loadCyclopsDataStartTime(result, startTime)
@@ -431,6 +432,14 @@ createCyclopsData <- function(formula, sparseFormula, indicatorFormula, modelTyp
     }
 
     result
+}
+
+# The engine reads the offset of sccs models from the time vector of the data, without a check that it is there
+.checkSccsTime <- function(cyclopsData) {
+    if (cyclopsData$modelType == "sccs" &&
+        length(getTimeVector(cyclopsData)) != getNumberOfRows(cyclopsData)) {
+        stop("sccs models need the time at risk of each row: give it as time, not on the log scale", call. = FALSE)
+    }
 }
 
 .checkFloatingPoint <- function(floatingPoint) {

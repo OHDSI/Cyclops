@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from cyclops import Control, CyclopsData, CyclopsModel, Prior
+from cyclops import Control, CyclopsData, CyclopsError, CyclopsModel, Prior
 
 
 @pytest.mark.parametrize("model_type", ["ls", "lr", "pr"])
@@ -114,3 +114,24 @@ def test_cox_raw_tied_event_times_and_zero_weights():
     zero_model = CyclopsModel(raw_data, prior=prior, control=ctrl)
     zero_model.set_weights(np.zeros(len(event)))
     _ = zero_model.fit()
+
+
+def test_sccs_without_time_at_risk_raises():
+    """The kernel reads the time vector as the offset; without one it read a null pointer."""
+    y = np.array([1.0, 0.0, 2.0, 0.0])
+    strata = np.array([1, 1, 2, 2])
+    data = CyclopsData.create("sccs")
+    data.set_outcome(y, strata=strata)
+    data.add_dense_covariate(1, np.array([0.5, -1.0, 1.5, 0.0]))
+    data.finalize()
+    with pytest.raises(CyclopsError, match="time at risk"):
+        CyclopsModel(data)
+
+    # The time may come after the outcome, as long as it comes before the fit
+    data = CyclopsData.create("sccs")
+    data.set_outcome(y, strata=strata)
+    data.set_outcome(y, time=np.array([3.0, 5.0, 2.0, 7.0]))
+    data.add_dense_covariate(1, np.array([0.5, -1.0, 1.5, 0.0]))
+    data.finalize()
+    res = CyclopsModel(data, prior=Prior("normal", variance=1.0)).fit()
+    assert res.converged
