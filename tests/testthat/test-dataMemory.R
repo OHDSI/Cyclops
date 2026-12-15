@@ -151,6 +151,55 @@ test_that("clr, cpr and Cox-family Andromeda covariates in any order give the da
     }
 })
 
+test_that("ls data in any order give the fit of sorted data, with and without strata", {
+    skip_if_not_installed("Andromeda")
+    set.seed(8)
+    n <- 200
+    x <- data.frame(x1 = rbinom(n, 1, 0.4), x2 = rnorm(n))
+    outcomes <- data.frame(rowId = 1:n, stratumId = sample(rep(1:20, each = n / 20)), y = x$x1 - 0.5 * x$x2 + rnorm(n))
+    covariates <- data.frame(rowId = rep(1:n, 2), stratumId = rep(outcomes$stratumId, 2),
+                             covariateId = rep(1:2, each = n), covariateValue = c(x$x1, x$x2))
+    expected <- unname(coef(lm(outcomes$y ~ x$x1 + x$x2)))
+    control <- createControl(noiseLevel = "silent", tolerance = 1e-10)
+    describe <- function(outcomes, covariates) {
+        data <- convertToCyclopsData(outcomes, covariates, modelType = "ls", quiet = TRUE)
+        fit <- fitCyclopsModel(data, control = control)
+        list(names = data$coefficientNames, strata = getNumberOfStrata(data), coefficients = unname(coef(fit)),
+             logLikelihood = fit$log_likelihood, prediction = predict(fit))
+    }
+    byRow <- order(covariates$rowId, covariates$covariateId)
+    for (stratified in c(FALSE, TRUE)) {
+        o <- if (stratified) outcomes[order(outcomes$stratumId, outcomes$rowId), ] else outcomes[, c("rowId", "y")]
+        x <- if (stratified) covariates[order(covariates$covariateId, covariates$stratumId, covariates$rowId), ] else
+            covariates[, c("rowId", "covariateId", "covariateValue")]
+        reference <- describe(o, x)
+        expect_equal(reference$names, c("(Intercept)", "1", "2"))
+        expect_equal(reference$strata, if (stratified) 20 else n)
+        expect_equal(reference$coefficients, expected, tolerance = 1e-6)
+        o <- outcomes[sample.int(n), colnames(o)]
+        noStrata <- setdiff(colnames(x), "stratumId") # the strata of the outcomes are enough
+        inputs <- list(byRow = covariates[byRow, colnames(x)], random = covariates[sample.int(2 * n), colnames(x)],
+                       noStrata = covariates[byRow, noStrata], allColumns = covariates[byRow, ])
+        for (input in names(inputs)) {
+            info <- paste(if (stratified) "strata" else "no strata", input)
+            expect_equal(describe(o, inputs[[input]]), reference, info = info)
+            andromeda <- Andromeda::andromeda(outcomes = o, covariates = inputs[[input]])
+            expect_equal(describe(andromeda$outcomes, andromeda$covariates), reference, info = paste(info, "Andromeda"))
+            Andromeda::close(andromeda)
+        }
+    }
+
+    # the messages of the other models, unless quiet
+    o <- outcomes[n:1, ]
+    x <- covariates[byRow, ]
+    expect_output(convertToCyclopsData(o[, c("rowId", "y")], x, modelType = "ls"),
+                  "Sorting outcomes by rowId\nSorting covariates by covariateId and rowId", fixed = TRUE)
+    expect_output(convertToCyclopsData(o, x, modelType = "ls"),
+                  "Sorting outcomes by stratumId and rowId\nSorting covariates by covariateId, stratumId, and rowId",
+                  fixed = TRUE)
+    expect_silent(convertToCyclopsData(o, x, modelType = "ls", quiet = TRUE))
+})
+
 test_that("Andromeda inputs with unusual ids load as before (review findings)", {
     skip_if_not_installed("Andromeda")
     outcomes <- data.frame(rowId = 1:6, y = c(0, 1, 0, 1, 0, 1))

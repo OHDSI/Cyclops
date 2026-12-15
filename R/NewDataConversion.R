@@ -39,8 +39,8 @@ isSorted <- function(data, columnNames, ascending = rep(TRUE, length(columnNames
 #' @param outcomes      A data frame or ffdf object containing the outcomes with predefined columns (see below).
 #' @param covariates    A data frame or ffdf object containing the covariates with predefined columns (see below),
 #'                      or, for \code{"lr"} and \code{"pr"} models with data-frame outcomes, a sparse matrix (see below).
-#' @param modelType     Cyclops model type. Current supported types are "pr", "cpr", lr", "clr", "cox", "cox_counting"
-#'                      or "plr" (pooled logistic regression; see Details)
+#' @param modelType     Cyclops model type. Current supported types are "ls", "pr", "cpr", "lr", "clr", "cox",
+#'                      "cox_counting" or "plr" (pooled logistic regression; see Details)
 #' @param addIntercept  Add an intercept to the model?
 #' @param checkSorting  (DEPRECATED) Check if the data are sorted appropriately, and if not, sort.
 #' @param checkRowIds   Check if all rowIds in the covariates appear in the outcomes.
@@ -253,8 +253,15 @@ convertToCyclopsData.data.frame <- function(outcomes,
         covariates$stratumId <- 0
     }
 
-    covariateOrder <- NULL # lr and pr: the permutation that sorts the covariates, if they were not sorted
-    if (modelType == "lr" | modelType == "pr") {
+    # ls keeps its strata, which group rows for selectorType = "byPid"
+    stratifiedLs <- modelType == "ls" & "stratumId" %in% colnames(outcomes)
+    if (stratifiedLs & !"stratumId" %in% colnames(covariates)) {
+        # (any stratum will do for rowIds that are not in outcomes: they are removed below)
+        covariates$stratumId <- outcomes$stratumId[match(covariates$rowId, outcomes$rowId, nomatch = 1)]
+    }
+
+    covariateOrder <- NULL # lr, pr and ls: the permutation that sorts the covariates, if they were not sorted
+    if (modelType == "lr" | modelType == "pr" | (modelType == "ls" & !stratifiedLs)) {
         if (!isSorted(outcomes, c("rowId"))) {
             if (!quiet)
                 writeLines("Sorting outcomes by rowId")
@@ -273,7 +280,7 @@ convertToCyclopsData.data.frame <- function(outcomes,
         }
     }
 
-    if (modelType == "clr" | modelType == "cpr") {
+    if (modelType == "clr" | modelType == "cpr" | stratifiedLs) {
         if (!isSorted(outcomes, c("stratumId","rowId"))) {
             if (!quiet)
                 writeLines("Sorting outcomes by stratumId and rowId")
@@ -544,9 +551,16 @@ convertToCyclopsData.tbl_dbi <- function(outcomes,
         }
     }
 
+    # ls keeps its strata, which group rows for selectorType = "byPid"
+    stratifiedLs <- modelType == "ls" & !providedNoStrata
+    if (stratifiedLs & !"stratumId" %in% colnames(covariates)) {
+        covariates <- covariates %>%
+            left_join(select(outcomes, "rowId", "stratumId"), by = "rowId")
+    }
+
     # Sorting should be last, as other operations may change ordering.
     # Also, should always explicitly define sorting, else not guaranteed.
-    if (modelType == "lr" | modelType == "pr") {
+    if (modelType == "lr" | modelType == "pr" | (modelType == "ls" & !stratifiedLs)) {
         outcomes <- outcomes %>%
             arrange(.data$rowId)
 
@@ -554,7 +568,7 @@ convertToCyclopsData.tbl_dbi <- function(outcomes,
             arrange(.data$covariateId, .data$rowId)
     }
 
-    if (modelType == "clr" | modelType == "cpr") {
+    if (modelType == "clr" | modelType == "cpr" | stratifiedLs) {
         outcomes <- outcomes %>%
             arrange(.data$stratumId, .data$rowId)
 

@@ -526,6 +526,13 @@ Changes:
    `POOR_BLR_STEP`; cross-validation scored such folds as converged (3.7.1 left them out). On 32-bit data under the
    default control such fits still stop there, with `MAX_ITERATIONS`. An error within the swindle no longer leaves
    covariates fixed at 0 for the next fit of the same data
+81. `modelType` `"lr"`, `"pr"` and `"ls"` no longer write past the end of their work vectors when the data have
+   strata: from `strata()` or `pid` in `createCyclopsData()`, `stratum_label` in `readCyclopsData()`, or `stratumId`
+   in `convertToCyclopsData(modelType = "ls")`. This often crashed R, and fits that survived could be wrong with
+   `return_flag` `"SUCCESS"`: the log likelihood of `"pr"`, and so its `confint()` and profile likelihoods, and in
+   Cyclops 3.7.1 also the coefficients of `"lr"`. Strata still do not change the model; they only group rows for
+   `selectorType = "byPid"`, which `"auto"` picks for `"ls"` without subjects (see 82) with fewer rows per stratum
+   than strata
 82. `selectorType = "auto"` picks `"bySubject"` for `"ls"` data with subjects (see 29), with or without strata, as
    for `"lr"` and `"pr"`. It picked `"byPid"`, which without strata is by row: cross-validation split the rows of a
    subject over folds, and `runBootstrap()` resampled them one by one, which can make standard errors too small. Such
@@ -539,6 +546,12 @@ Changes:
    in `createCyclopsData()`, in `convertToCyclopsData()` and, for data loaded through SQL, when the model is fit.
    The data were built without an error, and `fitCyclopsModel()` then crashed R. In Python,
    `CyclopsData.from_arrays()` and `CyclopsModel()` raise an error too
+86. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
+   `rowId` instead of `covariateId` loaded as one covariate per value, and the fit returned `SUCCESS` with wrong
+   coefficients and no message: with 200 rows and 2 covariates, 401 coefficients instead of 3. Outcomes with an
+   unsorted `stratumId` stopped with "All columns must be sorted first by stratumId". Outcomes not in `rowId` order
+   are now sorted, so `predict()` returns them, and `fitCyclopsModel(weights = )` takes them, in that order (within
+   strata, if given), as for `"lr"` and `"clr"`
 
 Cyclops v3.8.0
 ==============
