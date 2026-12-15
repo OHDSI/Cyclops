@@ -317,6 +317,7 @@ double AbstractCrossValidationDriver::doCrossValidationStep(
 
 	// Fold fits may use their own stopping rule; the final fit keeps allArguments.modeFinding
 	ModeFindingArguments foldModeFinding = allArguments.modeFinding;
+	foldModeFinding.crossValidationFold = step >= 0; // the refits for out-of-fold predictions (step -1) are not
 	if (arguments.foldConvergenceType >= 0) {
 		foldModeFinding.convergenceType = arguments.foldConvergenceType;
 		if (foldModeFinding.algorithmType == AlgorithmType::AUTO && arguments.foldConvergenceType != GAP) {

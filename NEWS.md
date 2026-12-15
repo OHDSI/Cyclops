@@ -451,6 +451,15 @@ Changes:
    its intervals by at most 1.2e-5 in tests, within the profile's tolerance of 1e-3, and took up to 1.7 s, running
    under a Laplace prior to `maxIterations` with "Newton steps stopped; continuing with coordinate descent" printed
    about 25 times when `noiseLevel` was not `"silent"`. The check for positive curvature uses the fit's own curvature
+70. cross-validation with a prior on no free coefficient (its covariates all excluded, fixed or not in the data, as
+   when SelfControlledCaseSeries regularizes covariates that are not in its data) no longer stops with
+   "Cross-validation failed: no fold fit converged" when the fold fits are separated: separation (see 8) made each of
+   them `ILLCONDITIONED`, so none was scored. The search now scores separated fold fits at the limit, as with a prior
+   on some coefficient, and no longer leaves them out of the mean predictive log-likelihood with a warning. The final
+   fit is that of the prior without cross-validation, `ILLCONDITIONED` with `fit$divergentCoefficients` when the data
+   are separated, and the variance selected does not matter, as no fit depends on it. The refits for
+   `returnCvPredictions = TRUE` are fits of that prior too, so the predictions of a separated fold stay `NA`, as
+   without cross-validation
 
 Cyclops v3.8.0
 ==============
