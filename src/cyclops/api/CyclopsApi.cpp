@@ -1069,6 +1069,9 @@ std::unique_ptr<Model> Model::create(ModelData& data,
     if (data.row_count() == 0 || data.covariate_count() == 0) {
         throw CyclopsError("Model data are incompletely loaded");
     }
+    if (requires_offset(data.kind()) && data.time().size() != data.row_count()) {
+        throw CyclopsError("Model type requires the time at risk of each row as the outcome's time");
+    }
 
     std::unique_ptr<Model> self(new Model());
     self->impl_->data = &data;

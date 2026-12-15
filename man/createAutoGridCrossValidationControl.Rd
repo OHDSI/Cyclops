@@ -18,7 +18,8 @@ createAutoGridCrossValidationControl(
 
 \item{autoPosition}{Vector position for auto-search parameter (concatenated into outerGrid)}
 
-\item{refitAtMaximum}{Logical: re-fit Cyclops object at maximal cross-validation parameters}
+\item{refitAtMaximum}{Logical: re-fit Cyclops object at maximal cross-validation parameters by repeating the
+auto-search of the best grid point; if \code{FALSE}, by one fit without cross-validation}
 
 \item{cvType}{Must equal "auto"}
 

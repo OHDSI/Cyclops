@@ -290,6 +290,11 @@ class CyclopsData:
                 )
             time, offset = offset, None
 
+        if model_type in _TIME_IS_OFFSET and time is None:
+            raise ValueError(
+                f"model type {model_type!r} requires `offset`, the time at risk of "
+                "each row"
+            )
         if model_type in _STRATIFIED and strata is None:
             raise ValueError(f"model type {model_type!r} requires `strata`")
         if model_type in _SURVIVAL and strata is None:

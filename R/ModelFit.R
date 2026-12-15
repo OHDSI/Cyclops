@@ -712,6 +712,8 @@ clearCyclopsModelCache <- function() {
             stopifnot(computeDevice %in% listGPUDevices())
         }
 
+        .checkSccsTime(x) # data loaded through SQL can get their time after their outcomes
+
         # Build interface
         if (is.null(fitter)) {
             fitter <- "default"

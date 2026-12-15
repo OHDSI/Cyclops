@@ -137,6 +137,12 @@ def test_cox_requires_time(small):
         CyclopsData.from_arrays(small.X, small.y, "cox")
 
 
+def test_sccs_requires_offset(small):
+    """Without it the kernel used to read a null pointer and crash the process."""
+    with pytest.raises(ValueError, match="requires `offset`"):
+        CyclopsData.from_arrays(small.X, small.counts, "sccs", strata=small.strata)
+
+
 def test_offset_is_promoted_and_log_transformed(small):
     data = CyclopsData.from_arrays(
         small.X, small.counts, "pr", offset=small.offset, add_intercept=True
