@@ -516,7 +516,14 @@ Changes:
    in `convertToCyclopsData(modelType = "ls")`. This often crashed R, and fits that survived could be wrong with
    `return_flag` `"SUCCESS"`: the log likelihood of `"pr"`, and so its `confint()` and profile likelihoods, and in
    Cyclops 3.7.1 also the coefficients of `"lr"`. Strata still do not change the model; they only group rows for
-   `selectorType = "byPid"`, which `"auto"` picks for `"ls"` with fewer rows per stratum than strata
+   `selectorType = "byPid"`, which `"auto"` picks for `"ls"` without subjects (see 82) with fewer rows per stratum
+   than strata
+82. `selectorType = "auto"` picks `"bySubject"` for `"ls"` data with subjects (see 29), with or without strata, as
+   for `"lr"` and `"pr"`. It picked `"byPid"`, which without strata is by row: cross-validation split the rows of a
+   subject over folds, and `runBootstrap()` resampled them one by one, which can make standard errors too small. Such
+   fits can change, `minCVData` counts subjects for them, and `cvFolds` must keep the rows of a subject in one fold
+83. `returnCvPredictions = TRUE` with data from `createCyclopsData(y = , dx = )` without row names in `dx` returns
+   the row numbers as `rowId`; it stopped with "arguments imply differing number of rows" after the cross-validation
 
 Cyclops v3.8.0
 ==============
