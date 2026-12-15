@@ -1,0 +1,7 @@
+coverage:
+  status:
+    project:
+      default:
+        target: auto
+        # Builds of the same C++ sources differ by a few uncovered lines (19 of them: 2802 to 2808, of about 19,500)
+        threshold: 0.1%

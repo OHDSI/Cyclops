@@ -1072,7 +1072,13 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 
 	while (!done) {
  	    if (arguments.useKktSwindle && jointPrior->getSupportsKktSwindle()) {
-		    kktSwindle(arguments);
+		    const std::vector<bool> givenFixBeta = fixBeta; // the swindle's rounds overwrite it, and a round can throw
+		    try {
+			    kktSwindle(arguments);
+		    } catch (...) {
+			    fixBeta = givenFixBeta;
+			    throw;
+		    }
 	    } else {
 		    findMode(maxIterations, convergenceType, epsilon, algorthmType, qnQ, doItAll);
 	    }
@@ -1582,7 +1588,12 @@ void CyclicCoordinateDescent::kktSwindle(const ModeFindingArguments& arguments) 
 			logger->writeLine(stream);
 		}
 
-		if (inactiveSet.size() == 0 || lastReturnFlag != SUCCESS) { // Computed global mode, nothing more to do, or failed
+		// POOR_BLR_STEP: a whole cycle left the criterion unchanged, as it does when the active set starts at its mode
+		// (the intercept at the mean, say). Go on to the covariates held at 0: later rounds fit the active set again, and
+		// if no round follows, the flag stands (and a fit of the "gradient" criterion is refit under "lange")
+		const bool failed = lastReturnFlag != SUCCESS && lastReturnFlag != POOR_BLR_STEP;
+
+		if (inactiveSet.size() == 0 || failed) { // Computed global mode, nothing more to do, or failed
 
 			done = true;
 
@@ -1697,7 +1708,8 @@ void CyclicCoordinateDescent::computeKktConditions(Container& scoreSet) {
 		priors::GradientHessian gh;
 		computeGradientAndHessian(index, &gh.first, &gh.second);
 
-		std::get<1>(score) = std::abs(gh.first);
+		// (NaN, as from a missing covariate value: coordinate descent leaves such a coefficient at 0)
+		std::get<1>(score) = std::isnan(gh.first) ? 0.0 : std::abs(gh.first);
     }
 
     scoreSet.sort([] (ScoreTuple& lhs, ScoreTuple& rhs) -> bool {

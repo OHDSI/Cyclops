@@ -232,6 +232,98 @@ test_that("a fixed prior gives out-of-fold predictions on given folds, and the f
                                  returnCvPredictions = TRUE), "needs cvFolds")
 })
 
+test_that("a fold fit at a fixed prior that starts at its mode predicts its fold, as in cross-validation", {
+    # A Laplace prior at 1e-8 holds both coefficients at 0, where the fits start: POOR_BLR_STEP, under "lange" too
+    n <- 200
+    outcomes <- data.frame(rowId = 1:n, y = rep(0:3, n / 4), time = rep(c(1, 2, 1.5, 3, 2.5), n / 5))
+    covariates <- data.frame(rowId = c(seq(1, n, 2), seq(1, n, 3)), covariateValue = 1)
+    covariates$covariateId <- rep(1:2, c(length(seq(1, n, 2)), length(seq(1, n, 3))))
+    folds <- data.frame(rowId = 1:n, fold = rep(1:4, n / 4))
+    fit <- function(prior, convergenceType) {
+        control <- createControl(algorithm = "ccd", convergenceType = convergenceType, noiseLevel = "silent",
+                                 cvType = "grid", lowerLimit = 1e-8, upperLimit = 1e-8, gridSteps = 1)
+        data <- convertToCyclopsData(outcomes, covariates, modelType = "pr", addIntercept = FALSE, quiet = TRUE)
+        fitCyclopsModel(data, prior, control, cvFolds = folds, returnCvPredictions = TRUE)
+    }
+    for (type in c("gradient", "lange")) {
+        warnings <- testthat::capture_warnings(fixed <- fit(createPrior("laplace", variance = 1e-8), type))
+        expect_false(any(grepl("folds failed", warnings)), info = type)
+        expect_equal(fixed$return_flag, "POOR_BLR_STEP", info = type)
+        expect_equal(fixed$cvPredictions$prediction, outcomes$time[fixed$cvPredictions$rowId], info = type)
+        cv <- suppressWarnings(fit(createPrior("laplace", useCrossValidation = TRUE), type))
+        expect_equal(fixed$cvPredictions, cv$cvPredictions, info = type)
+    }
+
+    # a fold fit that stops short still has no predictions
+    d <- foldData()
+    short <- createControl(maxIterations = 1, noiseLevel = "silent")
+    warnings <- testthat::capture_warnings(
+        stopped <- fitCyclopsModel(d$data(), createPrior("laplace", variance = 0.05), short, cvFolds = d$folds,
+                                   returnCvPredictions = TRUE))
+    expect_true(any(grepl("The fits of 5 folds failed", warnings)))
+    expect_true(all(is.na(stopped$cvPredictions$prediction)))
+})
+
+test_that("the kkt swindle goes on when its first active set starts at its mode", {
+    # As many events as non-events, also within each fold: the intercept, which the swindle fits first, starts at its
+    # mode, 0. The swindle stopped there (POOR_BLR_STEP) with the covariates at 0, also for the folds
+    n <- 400
+    set.seed(1)
+    frame <- data.frame(y = rep(0:1, n / 2))
+    for (j in 1:4) {
+        frame[[paste0("x", j)]] <- rbinom(n, 1, 0.3 + 0.3 * frame$y * (j <= 2))
+    }
+    folds <- rep(1:4, each = n / 4)
+    fit <- function(swindle, convergenceType, prior, ...) {
+        control <- createControl(algorithm = "ccd", convergenceType = convergenceType, useKKTSwindle = swindle,
+                                 tolerance = 1e-10, noiseLevel = "silent", cvType = "grid", lowerLimit = 1,
+                                 upperLimit = 1, gridSteps = 1)
+        fitCyclopsModel(createCyclopsData(y ~ x1 + x2 + x3 + x4, data = frame, modelType = "lr"), prior, control,
+                        warnings = FALSE, ...)
+    }
+    for (type in c("gradient", "lange")) {
+        swindle <- fit(TRUE, type, createPrior("laplace", variance = 1))
+        expect_equal(swindle$return_flag, "SUCCESS", info = type)
+        expect_equal(coef(swindle, ignoreConvergence = TRUE),
+                     coef(fit(FALSE, type, createPrior("laplace", variance = 1))), tolerance = 1e-4, info = type)
+        for (prior in list(createPrior("laplace", variance = 1), createPrior("laplace", useCrossValidation = TRUE))) {
+            expect_equal(fit(TRUE, type, prior, cvFolds = folds, returnCvPredictions = TRUE)$cvPredictions,
+                         fit(FALSE, type, prior, cvFolds = folds, returnCvPredictions = TRUE)$cvPredictions,
+                         tolerance = 1e-4, info = type)
+        }
+        # a prior that holds the covariates at 0 leaves the flag, as without the swindle
+        expect_equal(fit(TRUE, type, createPrior("laplace", variance = 1e-8))$return_flag,
+                     fit(FALSE, type, createPrior("laplace", variance = 1e-8))$return_flag, info = type)
+    }
+
+    # a missing value makes the gradient of its covariate NaN: no reason for another round (it ran maxIterations)
+    covariates <- data.frame(rowId = rep(1:n, 2), covariateId = rep(1:2, each = n),
+                             covariateValue = c(frame$x1, frame$x2))
+    covariates$covariateValue[n + 1] <- NA
+    flag <- function(swindle) {
+        data <- convertToCyclopsData(data.frame(rowId = 1:n, y = frame$y), covariates, modelType = "lr", quiet = TRUE)
+        control <- createControl(algorithm = "ccd", convergenceType = "lange", useKKTSwindle = swindle,
+                                 noiseLevel = "silent")
+        fitCyclopsModel(data, createPrior("laplace", variance = 1e-8), control, warnings = FALSE)$return_flag
+    }
+    expect_equal(flag(TRUE), flag(FALSE))
+})
+
+test_that("an error within the kkt swindle leaves no covariate fixed for the next fit of the data", {
+    set.seed(1)
+    x <- matrix(rbinom(200 * 40, 1, 0.4), 200, 40)
+    frame <- data.frame(y = rbinom(200, 1, plogis(drop(x[, 1:3] %*% c(1, -1, 1)) - 0.5)), x)
+    data <- function() createCyclopsData(reformulate(names(frame)[-1], "y"), data = frame, modelType = "lr")
+    fit <- function(data, ...) {
+        fitCyclopsModel(data, createPrior("laplace", variance = 0.2), warnings = FALSE,
+                        control = createControl(convergenceType = "lange", noiseLevel = "silent", ...))
+    }
+    reused <- data()
+    expect_error(fit(reused, algorithm = "mm", useKKTSwindle = TRUE), "Non-increasing") # ("mm" stops so without it too)
+    expect_equal(coef(fit(reused, algorithm = "ccd", tolerance = 1e-10)),
+                 coef(fit(data(), algorithm = "ccd", tolerance = 1e-10)), tolerance = 1e-4)
+})
+
 test_that("a fitHook that does not take folds is refit on each fold's training rows", {
     d <- foldData()
     fixedControl <- createControl(tolerance = 1e-8, noiseLevel = "silent")

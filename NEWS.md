@@ -511,6 +511,28 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
+77. `createAutoGridCrossValidationControl(refitAtMaximum = FALSE)` returns a fit at the selected parameters: one fit,
+   without repeating the cross-validation of the best grid point as `refitAtMaximum = TRUE` does. It returned a list
+   without a fit, only the search results, with the warning "Coercing LHS to a list"
+78. `returnCvPredictions = TRUE` without a hyperparameter search keeps the predictions of a fold whose fit a whole
+   cycle leaves unchanged (`POOR_BLR_STEP`), as with cross-validation, for example when a strong prior holds every
+   coefficient at 0; they were `NA`, with a warning that the fold's fit failed
+79. the refit under `"lange"` after `POOR_BLR_STEP` (see 73) no longer repeats the warnings given before the first
+   fit: weights passed in place of the data's own, strata with some rows of weight 0, unused `censorWeights` and, for
+   a prior from `createParameterizedPrior()`, an intercept excluded from regularization
+80. `createControl(useKKTSwindle = TRUE)` no longer stops with every regularized coefficient at 0 when the intercept
+   and the unregularized covariates, which it fits first, already start at their mode: always with as many events
+   as non-events, and in most fits under `"lange"` (also in Cyclops 3.7.1, less often). Single fits returned
+   `POOR_BLR_STEP`; cross-validation scored such folds as converged (3.7.1 left them out). On 32-bit data under the
+   default control such fits still stop there, with `MAX_ITERATIONS`. An error within the swindle no longer leaves
+   covariates fixed at 0 for the next fit of the same data
+81. `modelType` `"lr"`, `"pr"` and `"ls"` no longer write past the end of their work vectors when the data have
+   strata: from `strata()` or `pid` in `createCyclopsData()`, `stratum_label` in `readCyclopsData()`, or `stratumId`
+   in `convertToCyclopsData(modelType = "ls")`. This often crashed R, and fits that survived could be wrong with
+   `return_flag` `"SUCCESS"`: the log likelihood of `"pr"`, and so its `confint()` and profile likelihoods, and in
+   Cyclops 3.7.1 also the coefficients of `"lr"`. Strata still do not change the model; they only group rows for
+   `selectorType = "byPid"`, which `"auto"` picks for `"ls"` without subjects (see 82) with fewer rows per stratum
+   than strata
 82. `selectorType = "auto"` picks `"bySubject"` for `"ls"` data with subjects (see 29), with or without strata, as
    for `"lr"` and `"pr"`. It picked `"byPid"`, which without strata is by row: cross-validation split the rows of a
    subject over folds, and `runBootstrap()` resampled them one by one, which can make standard errors too small. Such
@@ -527,6 +549,12 @@ Changes:
 87. `fitCyclopsModel(warnings = FALSE)` also holds for the fits that a control from
    `createAutoGridCrossValidationControl()` or `createWeightBasedSearchControl()` runs. They gave their warnings
    regardless, such as "Excluding intercept from regularization" once per grid point and once for the refit
+86. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
+   `rowId` instead of `covariateId` loaded as one covariate per value, and the fit returned `SUCCESS` with wrong
+   coefficients and no message: with 200 rows and 2 covariates, 401 coefficients instead of 3. Outcomes with an
+   unsorted `stratumId` stopped with "All columns must be sorted first by stratumId". Outcomes not in `rowId` order
+   are now sorted, so `predict()` returns them, and `fitCyclopsModel(weights = )` takes them, in that order (within
+   strata, if given), as for `"lr"` and `"clr"`
 
 Cyclops v3.8.0
 ==============
