@@ -158,3 +158,35 @@ test_that("Using parameterized cross-validation", {
 
 
 
+
+test_that("Parameterized priors refit at the values cross-validation selected", {
+    # x1 only in controls and no intercept: the final fit fails the "gradient" criterion and is refit under "lange"
+    set.seed(7)
+    n <- 2000
+    y <- rbinom(n, 1, 0.3)
+    x1 <- ifelse(y == 0, rbinom(n, 1, 0.3), 0)
+    x2 <- rbinom(n, 1, 0.3)
+    covariates <- rbind(data.frame(rowId = which(x1 == 1), covariateId = 1, covariateValue = 1),
+                        data.frame(rowId = which(x2 == 1), covariateId = 2, covariateValue = 1))
+    data <- function() convertToCyclopsData(data.frame(rowId = 1:n, y = y), covariates, modelType = "lr",
+                                            addIntercept = FALSE, quiet = TRUE)
+    control <- function(convergenceType) createControl(algorithm = "ccd", convergenceType = convergenceType,
+                                                       cvType = "grid", lowerLimit = 1e-4, upperLimit = 1e-4,
+                                                       gridSteps = 1, fold = 5, seed = 1, noiseLevel = "silent")
+    prior <- createParameterizedPrior(c("laplace", "laplace"), function(x) { list(c(0, x), c(0, x)) }, values = 1,
+                                      useCrossValidation = TRUE)
+    plain <- createPrior("laplace", useCrossValidation = TRUE)
+
+    # the refit started again from the values the prior was created with (here 1)
+    fit <- fitCyclopsModel(data(), prior = prior, control = control("gradient"), warnings = FALSE)
+    gold <- fitCyclopsModel(data(), prior = plain, control = control("gradient"), warnings = FALSE)
+    expect_equal(fit$control$convergenceType, "lange") # it was refit
+    expect_equal(fit$variance, 1e-4)
+    expect_equal(coef(fit), coef(gold))
+
+    # and so did a fit with fit$prior, also when the fit it comes from was not refit
+    fit <- fitCyclopsModel(data(), prior = prior, control = control("lange"), warnings = FALSE)
+    again <- fitCyclopsModel(data(), prior = fit$prior, control = fit$control, warnings = FALSE)
+    expect_equal(again$variance, 1e-4)
+    expect_equal(coef(again), coef(fit))
+})
