@@ -357,6 +357,35 @@ test_that("A refit after a failed gradient criterion keeps the weights of the da
     expect_equal(coef(fit), coef(reference), tolerance = 1E-10)
 })
 
+test_that("A refit does not repeat the warnings its first fit gave before fitting", {
+    n <- 40 # a Laplace prior at 1e-8 holds the coefficients at 0: POOR_BLR_STEP, and the fit is redone with "lange"
+    outcomes <- data.frame(rowId = 1:n, stratumId = rep(1:10, each = 4), y = rep(c(1, 0, 0, 0), 10))
+    covariates <- data.frame(rowId = seq(1, n, 3), stratumId = outcomes$stratumId[seq(1, n, 3)], covariateId = 1,
+                             covariateValue = 1)
+    control <- createControl(algorithm = "ccd", convergenceType = "gradient", noiseLevel = "silent", cvType = "grid",
+                             lowerLimit = 1E-8, upperLimit = 1E-8, gridSteps = 1, fold = 2, minCVData = 2, seed = 1)
+    given <- function(modelType, prior, ...) {
+        cyclopsData <- convertToCyclopsData(outcomes, covariates, modelType = modelType, quiet = TRUE)
+        if (modelType == "clr") {
+            updateWeights(cyclopsData, rep(1, n))
+            cyclopsData$censorWeights <- rep(1, n)
+        }
+        warnings <- testthat::capture_warnings(fit <- fitCyclopsModel(cyclopsData, prior, control, ...))
+        expect_equal(fit$control$convergenceType, "lange") # redone
+        warnings
+    }
+    for (prior in list(createPrior("laplace", variance = 1E-8), createPrior("laplace", useCrossValidation = TRUE))) {
+        warnings <- given("clr", prior, weights = replace(rep(1, n), 4, 0))
+        for (message in c("Using weights passed", "1 strata have rows of weight 0", "does not use censorWeights",
+                          "BLR convergence criterion failed")) {
+            expect_equal(sum(grepl(message, warnings)), 1, info = message)
+        }
+    }
+    outcomes$y <- rep(0:1, n / 2) # the intercept stays at 0 too
+    warnings <- given("lr", createParameterizedPrior(c("laplace", "laplace"), function(x) list(c(0, x), c(0, x)), 1E-8))
+    expect_equal(sum(grepl("Excluding intercept", warnings)), 1)
+})
+
 test_that("updateOutcomes is not available for other model types", {
     set.seed(123)
     outcomes <- data.frame(rowId = 1:20, time = 1:20, y = rep(c(0, 1, 2, 1), 5))

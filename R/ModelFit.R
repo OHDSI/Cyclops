@@ -523,32 +523,32 @@ fitCyclopsModel <- function(cyclopsData,
             cvFit <- fit
             prior$useCrossValidation <- FALSE
             prior$variance <- cvFit$variance
-            fit <- fitCyclopsModel(cyclopsData = cyclopsData,
-                                   prior = prior,
-                                   control = control,
-                                   weights = weightsArgument,
-                                   forceNewObject = forceNewObject,
-                                   returnEstimates = returnEstimates,
-                                   startingCoefficients = startingCoefficients,
-                                   fixedCoefficients = fixedCoefficients,
-                                   warnings = warnings,
-                                   computeDevice = computeDevice)
+            fit <- .withoutRepeatedWarnings(fitCyclopsModel(cyclopsData = cyclopsData,
+                                                            prior = prior,
+                                                            control = control,
+                                                            weights = weightsArgument,
+                                                            forceNewObject = forceNewObject,
+                                                            returnEstimates = returnEstimates,
+                                                            startingCoefficients = startingCoefficients,
+                                                            fixedCoefficients = fixedCoefficients,
+                                                            warnings = warnings,
+                                                            computeDevice = computeDevice))
             fit$cross_validation <- cvFit$cross_validation
             fit$cv_failed_folds <- cvFit$cv_failed_folds
             fit$cvPredictions <- cvFit$cvPredictions
             fit$cvRepetitions <- cvRepetitions
             return(fit)
         }
-        return(fitCyclopsModel(cyclopsData = cyclopsData,
-                               prior = prior,
-                               control = control,
-                               weights = weightsArgument,
-                               forceNewObject = forceNewObject,
-                               returnEstimates = returnEstimates,
-                               startingCoefficients = startingCoefficients,
-                               fixedCoefficients = fixedCoefficients,
-                               warnings = warnings,
-                               computeDevice = computeDevice))
+        return(.withoutRepeatedWarnings(fitCyclopsModel(cyclopsData = cyclopsData,
+                                                        prior = prior,
+                                                        control = control,
+                                                        weights = weightsArgument,
+                                                        forceNewObject = forceNewObject,
+                                                        returnEstimates = returnEstimates,
+                                                        startingCoefficients = startingCoefficients,
+                                                        fixedCoefficients = fixedCoefficients,
+                                                        warnings = warnings,
+                                                        computeDevice = computeDevice)))
     }
 
     if (returnEstimates) {
@@ -1425,6 +1425,16 @@ getCrossValidationInfo <- function(object) {
          foldOfRow = valueOr(control$cvFoldOfRow, integer(0))) # empty: random folds
 }
 
+# Evaluate fit, a refit within fitCyclopsModel(), without the warnings that the checks before a fit give again
+.withoutRepeatedWarnings <- function(fit) {
+    repeated <- paste("Excluding intercept from regularization", "Using weights passed to fitCyclopsModel",
+                      "strata have rows of weight 0 and rows of positive weight", "does not use censorWeights",
+                      sep = "|")
+    withCallingHandlers(fit, warning = function(w) {
+        if (grepl(repeated, conditionMessage(w), useBytes = TRUE)) invokeRestart("muffleWarning")
+    })
+}
+
 # fitCyclopsModel(returnCvPredictions = TRUE) without a hyperparameter search: the fit (with its prior or fitHook)
 # on each fold's training rows, which predicts the fold's held-out rows, then the fit on all rows, which is returned
 # with fit$cvPredictions. The fit on all rows comes last, so the data object holds its state. Rows are in data order
@@ -1496,7 +1506,10 @@ getCrossValidationInfo <- function(object) {
         heldOut <- !is.na(folds$index) & folds$index == k
         foldFit <- tryCatch(fit(asGiven(rowWeights * (!is.na(folds$index) & folds$index != k)), quietly = TRUE),
                             error = function(e) NULL)
-        if (is.null(foldFit) || !identical(foldFit$return_flag, "SUCCESS")) {
+        # POOR_BLR_STEP: a whole cycle left the fit unchanged, so it started where coordinate descent ends. (Under the
+        # "gradient" criterion it can mean less, but fitCyclopsModel() has refit those under "lange".) The
+        # cross-validation driver keeps these fold fits too
+        if (is.null(foldFit) || !(foldFit$return_flag %in% c("SUCCESS", "POOR_BLR_STEP"))) {
             failed <- failed + 1
             next
         }

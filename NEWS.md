@@ -514,6 +514,18 @@ Changes:
 77. `createAutoGridCrossValidationControl(refitAtMaximum = FALSE)` returns a fit at the selected parameters: one fit,
    without repeating the cross-validation of the best grid point as `refitAtMaximum = TRUE` does. It returned a list
    without a fit, only the search results, with the warning "Coercing LHS to a list"
+78. `returnCvPredictions = TRUE` without a hyperparameter search keeps the predictions of a fold whose fit a whole
+   cycle leaves unchanged (`POOR_BLR_STEP`), as with cross-validation, for example when a strong prior holds every
+   coefficient at 0; they were `NA`, with a warning that the fold's fit failed
+79. the refit under `"lange"` after `POOR_BLR_STEP` (see 73) no longer repeats the warnings given before the first
+   fit: weights passed in place of the data's own, strata with some rows of weight 0, unused `censorWeights` and, for
+   a prior from `createParameterizedPrior()`, an intercept excluded from regularization
+80. `createControl(useKKTSwindle = TRUE)` no longer stops with every regularized coefficient at 0 when the intercept
+   and the unregularized covariates, which it fits first, already start at their mode: always with as many events
+   as non-events, and in most fits under `"lange"` (also in Cyclops 3.7.1, less often). Single fits returned
+   `POOR_BLR_STEP`; cross-validation scored such folds as converged (3.7.1 left them out). On 32-bit data under the
+   default control such fits still stop there, with `MAX_ITERATIONS`. An error within the swindle no longer leaves
+   covariates fixed at 0 for the next fit of the same data
 81. `modelType` `"lr"`, `"pr"` and `"ls"` no longer write past the end of their work vectors when the data have
    strata: from `strata()` or `pid` in `createCyclopsData()`, `stratum_label` in `readCyclopsData()`, or `stratumId`
    in `convertToCyclopsData(modelType = "ls")`. This often crashed R, and fits that survived could be wrong with
