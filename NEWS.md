@@ -511,6 +511,12 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
+79. `createControl(useKKTSwindle = TRUE)` no longer stops with every regularized coefficient at 0 when the intercept
+   and the unregularized covariates, which it fits first, already start at their mode: always with as many events
+   as non-events, and in most fits under `"lange"` (also in Cyclops 3.7.1, less often). Single fits returned
+   `POOR_BLR_STEP`; cross-validation scored such folds as converged (3.7.1 left them out). On 32-bit data under the
+   default control such fits still stop there, with `MAX_ITERATIONS`. An error within the swindle no longer leaves
+   covariates fixed at 0 for the next fit of the same data
 
 Cyclops v3.8.0
 ==============
