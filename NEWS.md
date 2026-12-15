@@ -500,6 +500,9 @@ Changes:
    separation when a separated fit stopped short of its optimum (see 72). A fit that is refit, with or without
    cross-validation, also leaves its warning of separation to the refit, so a separated fit no longer warns of the
    separation twice
+74. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
+   returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
+   refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
 
 Cyclops v3.8.0
 ==============
