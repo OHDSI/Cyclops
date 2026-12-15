@@ -524,6 +524,9 @@ Changes:
    in `createCyclopsData()`, in `convertToCyclopsData()` and, for data loaded through SQL, when the model is fit.
    The data were built without an error, and `fitCyclopsModel()` then crashed R. In Python,
    `CyclopsData.from_arrays()` and `CyclopsModel()` raise an error too
+87. `fitCyclopsModel(warnings = FALSE)` also holds for the fits that a control from
+   `createAutoGridCrossValidationControl()` or `createWeightBasedSearchControl()` runs. They gave their warnings
+   regardless, such as "Excluding intercept from regularization" once per grid point and once for the refit
 
 Cyclops v3.8.0
 ==============
