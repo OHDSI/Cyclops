@@ -120,7 +120,10 @@ Option \code{"bySubject"} selects all rows of a subject (models with
 subjects from \code{cluster()} or \code{outcomes$subjectId}).
 If set to \code{"auto"}, \code{"byRow"} will be used for all models except conditional models where
 the average number of rows per stratum is smaller than the number of strata;
-\code{"bySubject"} replaces \code{"byRow"} when the data have subjects.}
+\code{"bySubject"} replaces \code{"byRow"} when the data have subjects.
+Least squares (\code{"ls"}) models use \code{"bySubject"} when the data have
+subjects, and otherwise follow the rule of conditional models (without strata, each
+row is its own stratum).}
 
 \item{initialBound}{Numeric: Starting trust-region size}
 

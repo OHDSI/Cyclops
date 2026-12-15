@@ -511,6 +511,12 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
+82. `selectorType = "auto"` picks `"bySubject"` for `"ls"` data with subjects (see 29), with or without strata, as
+   for `"lr"` and `"pr"`. It picked `"byPid"`, which without strata is by row: cross-validation split the rows of a
+   subject over folds, and `runBootstrap()` resampled them one by one, which can make standard errors too small. Such
+   fits can change, `minCVData` counts subjects for them, and `cvFolds` must keep the rows of a subject in one fold
+83. `returnCvPredictions = TRUE` with data from `createCyclopsData(y = , dx = )` without row names in `dx` returns
+   the row numbers as `rowId`; it stopped with "arguments imply differing number of rows" after the cross-validation
 
 Cyclops v3.8.0
 ==============
