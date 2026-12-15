@@ -470,6 +470,15 @@ fitCyclopsModel <- function(cyclopsData,
         fit <- .cyclopsFitModel(cyclopsData$cyclopsInterfacePtr)
     }
 
+    # POOR_BLR_STEP comes from the "gradient" criterion: explicit, the default, or the one a fit that could not take
+    # Newton steps fell back to under "auto". Such a fit is refit under "lange" below, and the refit gives the warning
+    # of separation
+    usedType <- control$convergenceType
+    if (isTRUE(nzchar(fit$convergence$ineligible)) && !is.null(control$fallbackConvergenceType)) {
+        usedType <- control$fallbackConvergenceType
+    }
+    refit <- fit$return_flag == "POOR_BLR_STEP" && (is.null(usedType) || identical(usedType, "gradient"))
+
     if (!is.null(fit$aliasedColumns) || !is.null(fit$divergentCoefficients)) { # labels to names, one lookup
         ids <- as.character(getCovariateIds(cyclopsData))
         names <- .coefficientNames(cyclopsData)
@@ -482,7 +491,7 @@ fitCyclopsModel <- function(cyclopsData,
     }
     if (!is.null(fit$divergentCoefficients)) { # separation (D5): names, and a warning when the fit stands
         fit$divergentCoefficients <- byLabel(fit$divergentCoefficients)
-        if (warnings) {
+        if (warnings && !refit) {
             warning("Separation: coefficient may be infinite (", paste(fit$divergentCoefficients, collapse = ", "), "); ",
                     "reported at its limit (fit$divergentCoefficients)")
         }
@@ -497,13 +506,7 @@ fitCyclopsModel <- function(cyclopsData,
                 "descent, which can be slow or stop short on correlated covariates; raise createControl(newtonMemoryBudget = )")
     }
 
-    # POOR_BLR_STEP comes from the "gradient" criterion: explicit, the default, or the one a fit that could not take
-    # Newton steps fell back to under "auto"
-    usedType <- control$convergenceType
-    if (isTRUE(nzchar(fit$convergence$ineligible)) && !is.null(control$fallbackConvergenceType)) {
-        usedType <- control$fallbackConvergenceType
-    }
-    if (fit$return_flag == "POOR_BLR_STEP" && (is.null(usedType) || identical(usedType, "gradient"))) {
+    if (refit) {
 
         if (warnings) {
             warning("BLR convergence criterion failed; coefficient may be infinite")
