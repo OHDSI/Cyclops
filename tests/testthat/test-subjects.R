@@ -88,6 +88,28 @@ test_that("lr bootstrap resamples all rows of a subject together", {
                                   bootWeighted)))
 })
 
+test_that("ls cross-validation and bootstrap keep all rows of a subject together", {
+    d <- subjectData()
+    fitLs <- function(outcomes, covariates, prior, control, ...) {
+        covariates <- covariates[order(covariates$covariateId, covariates$rowId), ] # not sorted for ls
+        fitCyclopsModel(convertToCyclopsData(outcomes, covariates, modelType = "ls", quiet = TRUE), prior = prior,
+                        control = control, ...)
+    }
+    # "auto" folds by subject, as for lr and pr, which reproduces the folds of one row per subject
+    weighted <- fitLs(d$weighted, d$covariates, cvPrior, cvControl())
+    bySubject <- fitLs(d$copies, d$copyCovariates, cvPrior, cvControl(), returnCvPredictions = TRUE)
+    expect_equal(bySubject$selectorType, "bySubject")
+    folds <- bySubject$cvPredictions$fold
+    expect_true(all(tapply(folds, d$copies$subjectId, function(f) length(unique(f))) == 1))
+    expect_equal(getHyperParameter(bySubject), getHyperParameter(weighted), tolerance = tolerance)
+    expect_equal(coef(bySubject), coef(weighted), tolerance = tolerance)
+
+    ridge <- createPrior("normal", variance = 1, exclude = 0)
+    control <- createControl(noiseLevel = "silent", seed = 321, tolerance = 1E-10)
+    expect_equal(runBootstrap(fitLs(d$copies, d$copyCovariates, ridge, control), 20)$samples,
+                 runBootstrap(fitLs(d$weighted, d$covariates, ridge, control), 20)$samples, tolerance = tolerance)
+})
+
 test_that("cluster() gives subjects to lr formula data", {
     set.seed(5, kind = "Mersenne-Twister", normal.kind = "Inversion", sample.kind = "Rejection")
     n <- 300

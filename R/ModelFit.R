@@ -268,7 +268,9 @@ fitCyclopsModel <- function(cyclopsData,
                 control$selectorType <- "byRow"
             }
         }
-        if (control$selectorType == "byRow" && .cyclopsGetNumberOfSubjects(cyclopsData) > 0) {
+        # ls: rows are independent, as in lr and pr, so subjects go before strata (without strata, each row is one)
+        if ((control$selectorType == "byRow" || cyclopsData$modelType == "ls") &&
+            .cyclopsGetNumberOfSubjects(cyclopsData) > 0) {
             control$selectorType <- "bySubject"
         }
         if (prior$useCrossValidation && control$noiseLevel != "silent") {
@@ -913,6 +915,9 @@ print.cyclopsFit <- function(x, show.call=TRUE ,...) {
 #'                              If set to \code{"auto"}, \code{"byRow"} will be used for all models except conditional models where
 #'                              the average number of rows per stratum is smaller than the number of strata;
 #'                              \code{"bySubject"} replaces \code{"byRow"} when the data have subjects.
+#'                              Least squares (\code{"ls"}) models use \code{"bySubject"} when the data have
+#'                              subjects, and otherwise follow the rule of conditional models (without strata, each
+#'                              row is its own stratum).
 #' @param initialBound          Numeric: Starting trust-region size
 #' @param maxBoundCount         Numeric: Maximum number of tries to decrease initial trust-region size
 #' @param algorithm             String: name of fitting algorithm to employ: \code{"ccd"} (cyclic coordinate
@@ -1567,6 +1572,9 @@ getCrossValidationInfo <- function(object) {
     } else {
         rowId <- .cyclopsGetRowLabels(cyclopsData)
         rowId <- if (is.null(rowId)) cyclopsData$rowNames else .rowIdsLike(rowId)
+        if (is.null(rowId)) { # a matrix without row names
+            rowId <- seq_along(cvPredictions$prediction)
+        }
     }
     fold <- cvPredictions$fold + 1L # C++ counts folds from 0
     if (!is.null(folds)) {
