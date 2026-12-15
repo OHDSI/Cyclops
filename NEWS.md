@@ -452,7 +452,26 @@ Changes:
    its intervals by at most 1.2e-5 in tests, within the profile's tolerance of 1e-3, and took up to 1.7 s, running
    under a Laplace prior to `maxIterations` with "Newton steps stopped; continuing with coordinate descent" printed
    about 25 times when `noiseLevel` was not `"silent"`. The check for positive curvature uses the fit's own curvature
-70. cross-validation with a prior on no free coefficient (its covariates all excluded, fixed or not in the data, as
+70. an offset, a covariate with its coefficient fixed at 1 (the log time of `pr` and `cpr` data from
+   `convertToCyclopsData()`, `offset()` or `time` in `createCyclopsData()`, an `offset` or `log_offset` column read
+   by `readCyclopsData()`, `finalizeSqlCyclopsData(useOffsetCovariate = )` and the `offset` column of `lr` outcomes),
+   has no prior. Its prior term was counted, as in Cyclops 3.7: the density at 1, under a Laplace prior log(lambda /
+   2) - lambda (-1.76 at variance 1, -12.2 at variance 0.01), under a normal prior of variance 1 -1.42, and under a
+   Jeffreys prior half the log of the offset's information, which changes with the other coefficients. It left
+   `fit$log_prior`, profile likelihoods with `includePenalty = TRUE` and the log prior of the C++ and Java interfaces
+   and of the Python package off by that amount; with every covariate excluded from the prior, as when
+   SelfControlledCaseSeries regularizes covariates that are not in its data, `fit$log_prior` is now 0. Coefficients
+   and confidence intervals change only in two ways. Fits under `"lange"` (asked for, or its refits after
+   `POOR_BLR_STEP`, in cross-validation folds and in `confint()`) can stop earlier or later (up to three cycles later
+   in tests), as the term shifted the objective that divides their relative change: under Laplace, normal and
+   elastic-net priors, where it is negative, they stop later when the log posterior is below half its magnitude and
+   earlier otherwise, and the variance selected by such folds can move slightly. The null-model variance of the
+   auto-search no longer counts the offset's gradient. It sets `cvNullModelBound` and the start of `cvSearchDirection
+   = "up"` without `startingVariance`, which are the defaults for `ls` models (and `cvNullModelBound` for `lr` and
+   `plr` under `fitter = "super"`), so the variance selected there can change, by default for `ls` data with an
+   offset: for `MASS::Insurance` (`pr`, the log of holders as the offset) the null-model variance is 4.9e-5, the
+   covariates', instead of 4.1e-6, the offset's
+71. cross-validation with a prior on no free coefficient (its covariates all excluded, fixed or not in the data, as
    when SelfControlledCaseSeries regularizes covariates that are not in its data) no longer stops with
    "Cross-validation failed: no fold fit converged" when the fold fits are separated: separation (see 8) made each of
    them `ILLCONDITIONED`, so none was scored. The search now scores separated fold fits at the limit, as with a prior
@@ -461,7 +480,7 @@ Changes:
    are separated, and the variance selected does not matter, as no fit depends on it. The refits for
    `returnCvPredictions = TRUE` are fits of that prior too, so the predictions of a separated fold stay `NA`, as
    without cross-validation
-71. a separated fit (see 8) keeps the flag of the fit of its other coefficients when some free coefficient has a
+72. a separated fit (see 8) keeps the flag of the fit of its other coefficients when some free coefficient has a
    prior, or when it is a fold fit of the cross-validation search (see 70). It was `SUCCESS` unless that fit was
    `ILLCONDITIONED`, so one stopped by `maxIterations` or `cvMaxIterations` read as converged, as did fits under the
    coordinate-descent criteria `"gradient"`, `"zhang"`, `"kkt"` and `"gap"` that reached their default caps on a

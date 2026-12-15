@@ -54,3 +54,52 @@ test_that("Check active set", {
 
     expect_equal(length(out), 8) # Should have 3 (+ prior line) swindle sets
 })
+
+test_that("An offset has no prior: the log prior, penalized profiles and the null-model variance leave it out", {
+    # An offset is a covariate with its coefficient fixed at 1. Its prior term (log(lambda / 2) - lambda under a
+    # Laplace prior, -1.76 at variance 1) was in fit$log_prior and in profiles with includePenalty = TRUE, and its
+    # gradient in the null-model variance of the auto-search
+    Insurance$logHolders <- log(Insurance$Holders)
+    data <- createCyclopsData(Claims ~ District + Group + Age + offset(logHolders), data = Insurance, modelType = "pr")
+    silent <- createControl(noiseLevel = "silent")
+    unregularized <- c("(Intercept)", "Age.L")
+    laplace <- fitCyclopsModel(data, prior = createPrior("laplace", variance = 1, exclude = unregularized), control = silent)
+    beta <- coef(laplace)[!(names(coef(laplace)) %in% unregularized)]
+    expect_equal(laplace$log_prior, sum(log(sqrt(2) / 2) - sqrt(2) * abs(beta)))
+    # (the penalized profile of an unregularized coefficient at its estimate is the log posterior)
+    profile <- getCyclopsProfileLogLikelihood(laplace, parm = "Age.L", x = coef(laplace)["Age.L"], includePenalty = TRUE)
+    expect_equal(profile$value, laplace$log_likelihood + laplace$log_prior, tolerance = 1e-6)
+
+    normal <- fitCyclopsModel(data, prior = createPrior("normal", variance = 1, exclude = unregularized), control = silent)
+    beta <- coef(normal)[!(names(coef(normal)) %in% unregularized)]
+    expect_equal(normal$log_prior, sum(dnorm(beta, sd = 1, log = TRUE)))
+
+    # every covariate excluded: no log prior, and the profiles with and without the penalty are the same
+    excluded <- fitCyclopsModel(data, prior = createPrior("laplace", variance = 1, exclude = names(coef(laplace))),
+                                control = silent)
+    expect_equal(excluded$log_prior, 0)
+    x <- coef(excluded)["Age.L"] + c(-0.5, 0, 0.5)
+    expect_equal(getCyclopsProfileLogLikelihood(excluded, parm = "Age.L", x = x, includePenalty = TRUE)$value,
+                 getCyclopsProfileLogLikelihood(excluded, parm = "Age.L", x = x, includePenalty = FALSE)$value)
+
+    # the same with time as the offset (conditional Poisson, as in SelfControlledCaseSeries)
+    outcomes <- data.frame(stratumId = rep(1:20, each = 2), rowId = 1:40, time = rep(c(300, 65), 20),
+                           y = rep(c(1, 0, 1, 1, 2, 1, 0, 1), 5))
+    covariates <- data.frame(stratumId = 1:20, rowId = seq(2, 40, 2), covariateId = 1, covariateValue = 1)
+    cpr <- convertToCyclopsData(outcomes, covariates, modelType = "cpr", addIntercept = FALSE, quiet = TRUE)
+    fit <- fitCyclopsModel(cpr, prior = createPrior("laplace", variance = 1, exclude = 1), control = silent)
+    expect_equal(fit$log_prior, 0)
+    expect_equal(getCyclopsProfileLogLikelihood(fit, parm = 1, x = 0, includePenalty = TRUE)$value,
+                 getCyclopsProfileLogLikelihood(fit, parm = 1, x = 0, includePenalty = FALSE)$value)
+
+    # the null-model variance: the largest |gradient| of a penalized covariate at the fit of the intercept and the
+    # offset (the offset's own gradient was larger here, 698 against 202)
+    covariateMatrix <- model.matrix(Claims ~ District + Group + Age, data = Insurance)[, -1]
+    nullFit <- glm(Claims ~ 1 + offset(logHolders), data = Insurance, family = poisson())
+    nullVariance <- 2 / max(abs(colSums(covariateMatrix * (Insurance$Claims - fitted(nullFit)))))^2
+    log <- capture.output(fitCyclopsModel(data, prior = createPrior("laplace", useCrossValidation = TRUE), warnings = FALSE,
+                                          control = createControl(cvType = "auto", fold = 5, seed = 1, minCVData = 1,
+                                                                  cvNullModelBound = TRUE, noiseLevel = "quiet")))
+    reported <- as.numeric(sub(".*null-model variance ([0-9.eE+-]+).*", "\\1", grep("null-model variance", log, value = TRUE)))
+    expect_equal(reported / nullVariance, 1, tolerance = 1e-4) # (a ratio: all.equal compares numbers this small absolutely)
+})

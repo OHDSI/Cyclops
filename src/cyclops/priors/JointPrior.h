@@ -100,10 +100,17 @@ public:
 		return variance;
 	}
 
+	// logDensity() sums over the coefficients from this one on: 1 skips an offset covariate (coefficient 0, fixed
+	// at 1), which is part of the data and has no prior
+	void setFirstCoefficient(size_t index) {
+		firstCoefficient = index;
+	}
+
 protected:
 
     std::vector<VariancePtr> variance;
     std::unordered_set<const double*> varianceSeen;
+    size_t firstCoefficient = 0;
 	// std::vector<double> variance;
 	// std::vector<std::vector<int>> varianceMap;
 
@@ -165,7 +172,7 @@ public:
 
 		// TODO assert(beta.size() == listPriors.size());
 		double result = 0.0;
-		for (size_t i = 0; i < beta.size(); ++i) {
+		for (size_t i = firstCoefficient; i < beta.size(); ++i) {
 			result += listPriors[i]->logDensity(beta, i, ccd);
 		}
 		return result;
@@ -572,7 +579,7 @@ public:
 	double logDensity(const DoubleVector& beta, CyclicCoordinateDescent& ccd) const {
 		double result = 0.0;
 		// for (DoubleVector::const_iterator it = beta.begin(); it != beta.end(); ++it) {
-	    for (size_t i = 0; i < beta.size(); ++i) {
+	    for (size_t i = firstCoefficient; i < beta.size(); ++i) {
 			result += hierarchyPriors[0]->logDensity(beta, i, ccd);
 		}
 		return result;
@@ -670,7 +677,7 @@ public:
 	double logDensity(const DoubleVector& beta, CyclicCoordinateDescent& ccd) const {
 		double result = 0.0;
 		// for (DoubleVector::const_iterator it = beta.begin(); it != beta.end(); ++it) {
-	    for (size_t i = 0; i < beta.size(); ++i) {
+	    for (size_t i = firstCoefficient; i < beta.size(); ++i) {
 			result += singlePrior->logDensity(beta, i, ccd);
 		}
 		return result;

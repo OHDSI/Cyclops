@@ -305,6 +305,7 @@ const std::vector<double>& CyclicCoordinateDescent::getBootStrapInfo() const {
 
 void CyclicCoordinateDescent::setPrior(priors::JointPriorPtr newPrior) {
     jointPrior = newPrior;
+    jointPrior->setFirstCoefficient(hXI.getHasOffsetCovariate() ? 1 : 0); // an offset covariate has no prior
 }
 
 void CyclicCoordinateDescent::setInitialBound(double bound) {
@@ -2427,6 +2428,9 @@ double CyclicCoordinateDescent::getNullModelVariance(const ModeFindingArguments&
 	std::vector<double> kinkFraction(J, 0.0);
 	bool anyPenalized = false;
 	for (int j = 0; j < J; ++j) {
+		if (j == 0 && hXI.getHasOffsetCovariate()) {
+			continue; // an offset covariate has no prior (and does not move)
+		}
 		const auto type = jointPrior->getPriorType(j);
 		if (hasZeroKink(j)) {
 			kinkFraction[j] = jointPrior->getKktBoundary(j) / std::sqrt(2.0 / saved);
