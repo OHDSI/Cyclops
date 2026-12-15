@@ -479,7 +479,7 @@ protected:
 	}
 
 	bool anyLowerBound() const; // a free coefficient with a finite lower bound
-	bool isOptimalAtBounds(); // one-sided kkt residual within roundoff without negative curvature
+	bool isOptimalAtBounds(); // one-sided kkt residual within roundoff (a negative curvature counts as 0)
 
 	// The prior's kkt residual (CovariatePrior::getKktResidual()), one-sided at a lower bound: there the residual is the
 	// part of the right derivative of the objective that points below the bound

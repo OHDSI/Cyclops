@@ -125,6 +125,7 @@ struct ModeFindingArguments {
 	bool shuffleCoordinates = false;
 	double newtonMemoryBudget = 1024.0 * 1024 * 1024; // bytes: ceiling on one fit's dense Newton work (2.5)
 	bool lrCostModel = false; // createControl(plrCostModel = "lr")
+	bool crossValidationFold = false; // a fold fit of the cross-validation search
 
 	ModeFindingArguments() :
 		tolerance(1E-6),
