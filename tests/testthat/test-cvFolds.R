@@ -213,6 +213,38 @@ test_that("a fixed prior gives out-of-fold predictions on given folds, and the f
                                  returnCvPredictions = TRUE), "needs cvFolds")
 })
 
+test_that("a fold fit at a fixed prior that starts at its mode predicts its fold, as in cross-validation", {
+    # A Laplace prior at 1e-8 holds both coefficients at 0, where the fits start: POOR_BLR_STEP, under "lange" too
+    n <- 200
+    outcomes <- data.frame(rowId = 1:n, y = rep(0:3, n / 4), time = rep(c(1, 2, 1.5, 3, 2.5), n / 5))
+    covariates <- data.frame(rowId = c(seq(1, n, 2), seq(1, n, 3)), covariateValue = 1)
+    covariates$covariateId <- rep(1:2, c(length(seq(1, n, 2)), length(seq(1, n, 3))))
+    folds <- data.frame(rowId = 1:n, fold = rep(1:4, n / 4))
+    fit <- function(prior, convergenceType) {
+        control <- createControl(algorithm = "ccd", convergenceType = convergenceType, noiseLevel = "silent",
+                                 cvType = "grid", lowerLimit = 1e-8, upperLimit = 1e-8, gridSteps = 1)
+        data <- convertToCyclopsData(outcomes, covariates, modelType = "pr", addIntercept = FALSE, quiet = TRUE)
+        fitCyclopsModel(data, prior, control, cvFolds = folds, returnCvPredictions = TRUE)
+    }
+    for (type in c("gradient", "lange")) {
+        warnings <- testthat::capture_warnings(fixed <- fit(createPrior("laplace", variance = 1e-8), type))
+        expect_false(any(grepl("folds failed", warnings)), info = type)
+        expect_equal(fixed$return_flag, "POOR_BLR_STEP", info = type)
+        expect_equal(fixed$cvPredictions$prediction, outcomes$time[fixed$cvPredictions$rowId], info = type)
+        cv <- suppressWarnings(fit(createPrior("laplace", useCrossValidation = TRUE), type))
+        expect_equal(fixed$cvPredictions, cv$cvPredictions, info = type)
+    }
+
+    # a fold fit that stops short still has no predictions
+    d <- foldData()
+    short <- createControl(maxIterations = 1, noiseLevel = "silent")
+    warnings <- testthat::capture_warnings(
+        stopped <- fitCyclopsModel(d$data(), createPrior("laplace", variance = 0.05), short, cvFolds = d$folds,
+                                   returnCvPredictions = TRUE))
+    expect_true(any(grepl("The fits of 5 folds failed", warnings)))
+    expect_true(all(is.na(stopped$cvPredictions$prediction)))
+})
+
 test_that("the kkt swindle goes on when its first active set starts at its mode", {
     # As many events as non-events, also within each fold: the intercept, which the swindle fits first, starts at its
     # mode, 0. The swindle stopped there (POOR_BLR_STEP) with the covariates at 0, also for the folds
