@@ -117,7 +117,7 @@ def test_cox_raw_tied_event_times_and_zero_weights():
 
 
 def test_sccs_without_time_at_risk_raises():
-    """The kernel reads the time vector as the offset; without one it read a null pointer."""
+    """The kernel reads the time as the offset; without one it read a null pointer."""
     y = np.array([1.0, 0.0, 2.0, 0.0])
     strata = np.array([1, 1, 2, 2])
     data = CyclopsData.create("sccs")
