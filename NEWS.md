@@ -511,7 +511,13 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
-82. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
+82. `selectorType = "auto"` picks `"bySubject"` for `"ls"` data with subjects (see 29), with or without strata, as
+   for `"lr"` and `"pr"`. It picked `"byPid"`, which without strata is by row: cross-validation split the rows of a
+   subject over folds, and `runBootstrap()` resampled them one by one, which can make standard errors too small. Such
+   fits can change, `minCVData` counts subjects for them, and `cvFolds` must keep the rows of a subject in one fold
+83. `returnCvPredictions = TRUE` with data from `createCyclopsData(y = , dx = )` without row names in `dx` returns
+   the row numbers as `rowId`; it stopped with "arguments imply differing number of rows" after the cross-validation
+85. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
    `rowId` instead of `covariateId` loaded as one covariate per value, and the fit returned `SUCCESS` with wrong
    coefficients and no message: with 200 rows and 2 covariates, 401 coefficients instead of 3. Outcomes with an
    unsorted `stratumId` stopped with "All columns must be sorted first by stratumId". Outcomes not in `rowId` order
