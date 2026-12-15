@@ -3376,7 +3376,7 @@ void ModelSpecifics<BaseModel,RealType>::initialize(
         double* iBeta,
         const double* iY_unused) {
 
-    N = iN;
+    N = BaseModel::hasIndependentRows ? iK : iN; // getGroup() is the row itself for independent rows, also with strata
     K = iK;
     J = iJ;
     offsExpXBeta.resize(K);

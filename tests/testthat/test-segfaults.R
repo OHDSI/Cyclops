@@ -1,4 +1,5 @@
 library("testthat")
+library("survival")
 
 context("test-segfaults.R")
 
@@ -80,4 +81,34 @@ test_that("cox_raw handles tied event times and zero weights without heap overfl
     convFit <- fitCyclopsModel(rawConv, prior = createPrior("normal", variance = 2.0), control = ctrl)
     expect_equal(convFit$return_flag, "SUCCESS")
     expect_equal(as.numeric(coef(convFit)), as.numeric(coef(tiedFit)), tolerance = 1e-8)
+})
+
+test_that("strata in the data of models with independent rows do not cause a heap overflow", {
+    # lr, pr and ls keep a value per row where conditional models keep one per stratum; those vectors had the length of
+    # the number of strata, so fits wrote past their end and often crashed R
+    set.seed(1)
+    n <- 2000
+    data <- data.frame(stratum = rep(1:20, each = n / 20), x1 = rbinom(n, 1, 0.4), x2 = rnorm(n))
+    eta <- data$x1 - 0.5 * data$x2 - 0.3
+    data$lr <- rbinom(n, 1, plogis(eta))
+    data$pr <- rpois(n, exp(eta))
+    data$ls <- eta + rnorm(n)
+    control <- createControl(noiseLevel = "silent")
+    for (modelType in c("lr", "pr", "ls")) {
+        data$y <- data[[modelType]]
+        fit <- fitCyclopsModel(createCyclopsData(y ~ x1 + x2, data = data, modelType = modelType), control = control)
+        strata <- fitCyclopsModel(createCyclopsData(y ~ x1 + x2 + strata(stratum), data = data, modelType = modelType),
+                                  control = control)
+        expect_equal(coef(strata), coef(fit), info = modelType)
+        expect_equal(strata$log_likelihood, fit$log_likelihood, info = modelType)
+        expect_equal(predict(strata), predict(fit), info = modelType)
+    }
+
+    # convertToCyclopsData() drops stratumId for lr and pr, but not for ls
+    outcomes <- data.frame(rowId = 1:n, stratumId = data$stratum, y = data$ls)
+    covariates <- data.frame(rowId = rep(1:n, 2), stratumId = rep(data$stratum, 2), covariateId = rep(1:2, each = n),
+                             covariateValue = c(data$x1, data$x2))
+    strata <- fitCyclopsModel(convertToCyclopsData(outcomes, covariates, modelType = "ls", quiet = TRUE),
+                              control = control)
+    expect_equal(unname(coef(strata)), unname(coef(fit)))
 })

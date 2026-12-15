@@ -511,6 +511,12 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
+81. `modelType` `"lr"`, `"pr"` and `"ls"` no longer write past the end of their work vectors when the data have
+   strata: from `strata()` or `pid` in `createCyclopsData()`, `stratum_label` in `readCyclopsData()`, or `stratumId`
+   in `convertToCyclopsData(modelType = "ls")`. This often crashed R, and fits that survived could be wrong with
+   `return_flag` `"SUCCESS"`: the log likelihood of `"pr"`, and so its `confint()` and profile likelihoods, and in
+   Cyclops 3.7.1 also the coefficients of `"lr"`. Strata still do not change the model; they only group rows for
+   `selectorType = "byPid"`, which `"auto"` picks for `"ls"` with fewer rows per stratum than strata
 
 Cyclops v3.8.0
 ==============
