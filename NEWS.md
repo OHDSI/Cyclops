@@ -511,12 +511,29 @@ Changes:
 76. `startingCoefficients` on data with an offset (see 70) no longer stop the refit under `"lange"` of a fit that
    returns `POOR_BLR_STEP`, with or without cross-validation, with "Must provide a value for each coefficient": the
    refits received the starting values with the offset's 1 in front, as in Cyclops 3.7
+77. `createAutoGridCrossValidationControl(refitAtMaximum = FALSE)` returns a fit at the selected parameters: one fit,
+   without repeating the cross-validation of the best grid point as `refitAtMaximum = TRUE` does. It returned a list
+   without a fit, only the search results, with the warning "Coercing LHS to a list"
+81. `modelType` `"lr"`, `"pr"` and `"ls"` no longer write past the end of their work vectors when the data have
+   strata: from `strata()` or `pid` in `createCyclopsData()`, `stratum_label` in `readCyclopsData()`, or `stratumId`
+   in `convertToCyclopsData(modelType = "ls")`. This often crashed R, and fits that survived could be wrong with
+   `return_flag` `"SUCCESS"`: the log likelihood of `"pr"`, and so its `confint()` and profile likelihoods, and in
+   Cyclops 3.7.1 also the coefficients of `"lr"`. Strata still do not change the model; they only group rows for
+   `selectorType = "byPid"`, which `"auto"` picks for `"ls"` without subjects (see 82) with fewer rows per stratum
+   than strata
 82. `selectorType = "auto"` picks `"bySubject"` for `"ls"` data with subjects (see 29), with or without strata, as
    for `"lr"` and `"pr"`. It picked `"byPid"`, which without strata is by row: cross-validation split the rows of a
    subject over folds, and `runBootstrap()` resampled them one by one, which can make standard errors too small. Such
    fits can change, `minCVData` counts subjects for them, and `cvFolds` must keep the rows of a subject in one fold
 83. `returnCvPredictions = TRUE` with data from `createCyclopsData(y = , dx = )` without row names in `dx` returns
    the row numbers as `rowId`; it stopped with "arguments imply differing number of rows" after the cross-validation
+84. `modelType = "fgr"` no longer reads past the end of its weights when all of them are 0, which could crash R.
+   Cross-validation does this without weights of the user's: `selectorType = "byPid"` with fewer strata than folds
+   leaves folds without rows
+85. `modelType = "sccs"` without the time at risk of each row (`time`, its offset) stops with an error that says so,
+   in `createCyclopsData()`, in `convertToCyclopsData()` and, for data loaded through SQL, when the model is fit.
+   The data were built without an error, and `fitCyclopsModel()` then crashed R. In Python,
+   `CyclopsData.from_arrays()` and `CyclopsModel()` raise an error too
 86. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
    `rowId` instead of `covariateId` loaded as one covariate per value, and the fit returned `SUCCESS` with wrong
    coefficients and no message: with 200 rows and 2 covariates, 401 coefficients instead of 3. Outcomes with an
