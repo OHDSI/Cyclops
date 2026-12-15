@@ -109,7 +109,7 @@ fitCyclopsModel <- function(cyclopsData,
         return(control$setHook(cyclopsData, prior, control,
                                weights, forceNewObject, returnEstimates,
                                startingCoefficients, fixedCoefficients,
-                               warnings = warnings))
+                               warnings = warnings, computeDevice = computeDevice))
     }
 
     # Delegate to prior$fitHook if exists; its loop of refits (BrokenAdaptiveRidge, IterativeHardThresholding,

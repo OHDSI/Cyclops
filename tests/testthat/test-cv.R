@@ -172,6 +172,25 @@ test_that("Auto-grid cross-validation with refitAtMaximum = FALSE returns the fi
     expect_equal(coef(fit), coef(fit$searchResults[[2]]$fit), tolerance = 1e-6)
 })
 
+test_that("The fits that a control with a setHook runs use computeDevice", {
+    x <- rep(c(0, 1), 50)
+    y <- rep(c(0, 0, 1, 1), 25)
+    # a device that does not exist: an error shows that the fit asked for it, without needing a GPU
+    fit <- function(prior, control, ...) {
+        fitCyclopsModel(createCyclopsData(y ~ x - 1, modelType = "lr"), prior = prior, control = control,
+                        computeDevice = "no such device", ...)
+    }
+    expect_error(fit(createPrior("laplace"), createControl()), "listGPUDevices")
+
+    gridPrior <- createParameterizedPrior("laplace", function(x) { list(c(0, x[1] * x[2])) }, values = c(1, 1),
+                                          useCrossValidation = TRUE)
+    expect_error(fit(gridPrior, createAutoGridCrossValidationControl(outerGrid = 1, noiseLevel = "silent")),
+                 "listGPUDevices")
+    expect_error(fit(createPrior("laplace", useCrossValidation = TRUE),
+                     createWeightBasedSearchControl(noiseLevel = "silent"), weights = rep(c(1, 1, 1, 0), 25)),
+                 "listGPUDevices")
+})
+
 test_that("Specify starting variance with auto-search", {
     skip_on_cran() # Do not run on CRAN
     skip("Do not run")
