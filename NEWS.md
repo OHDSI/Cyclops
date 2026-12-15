@@ -35,10 +35,11 @@ Changes:
    every event at its risk set's minimum or maximum of the covariate; `cpr`, `sccs` and `clr`: likewise
    within each stratum; `lr`: every row with a non-zero value has the same outcome, by sign) is detected
    before fitting and held at its limit while the other coefficients are fit, which then equal those of
-   the limiting model. With no prior on any coefficient the fit is `ILLCONDITIONED`; otherwise it is
-   `SUCCESS`. Either way the divergent coefficients stay at their limit (so the log likelihood, profiles
-   and the other coefficients' `confint()` are those of the limiting model), the fit warns, and
-   `fit$divergentCoefficients` names them; `confint()` returns `NA` for them in an `ILLCONDITIONED` fit.
+   the limiting model. With no prior on any coefficient the fit is `ILLCONDITIONED`; otherwise it has the flag
+   of the fit of the other coefficients (see 71). Either way the divergent coefficients stay at their limit (so
+   the log likelihood, profiles and the other coefficients' `confint()` are those of the limiting model), the
+   fit warns, and `fit$divergentCoefficients` names them; `confint()` returns `NA` for them in an
+   `ILLCONDITIONED` fit.
    Earlier versions returned `SUCCESS` with large finite values or `ILLCONDITIONED` with `NaN`, depending
    on the data and the convergence criterion, so results of separated fits change; code that found
    separated coefficients by `is.nan(coef(fit, ignoreConvergence = TRUE))` should read
@@ -460,6 +461,21 @@ Changes:
    are separated, and the variance selected does not matter, as no fit depends on it. The refits for
    `returnCvPredictions = TRUE` are fits of that prior too, so the predictions of a separated fold stay `NA`, as
    without cross-validation
+71. a separated fit (see 8) keeps the flag of the fit of its other coefficients when some free coefficient has a
+   prior, or when it is a fold fit of the cross-validation search (see 70). It was `SUCCESS` unless that fit was
+   `ILLCONDITIONED`, so one stopped by `maxIterations` or `cvMaxIterations` read as converged, as did fits under the
+   coordinate-descent criteria `"gradient"`, `"zhang"`, `"kkt"` and `"gap"` that reached their default caps on a
+   SelfControlledCaseSeries-shaped fit (the default `algorithm = "auto"` converged there and is unchanged). Such fits
+   are now `MAX_ITERATIONS`, as Cyclops 3.7 reported fits stopped by `maxIterations`, and such a fold is a failed
+   fold. A first cycle that moves nothing, because the other coefficients start at their optimum, is `SUCCESS` when
+   every free coefficient passes the optimality check that fits at their lower bounds (see 61) also get, and
+   otherwise `POOR_BLR_STEP` (a fit without separation or lower bounds is `POOR_BLR_STEP` there either way); before,
+   a separated fit could stop one step from its optimum under `"gradient"` or `"mittal"`, or leave a coefficient at 0
+   under the KKT swindle, and read `SUCCESS`. That check now counts a negative curvature, which is rounding, as 0: a
+   coefficient without information (constant within each stratum it is in) that its prior holds at 0 (Laplace, normal
+   or elastic net) no longer fails it by the sign of the rounding, with or without separation; one excluded from the
+   prior can still fail it when its curvature rounds slightly above 0. With no prior on any free coefficient, a fit
+   other than a fold fit stays `ILLCONDITIONED`
 
 Cyclops v3.8.0
 ==============

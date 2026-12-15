@@ -601,9 +601,10 @@ bool CyclicCoordinateDescent::isOptimalAtBounds() {
 			computeNumeratorForGradient(index);
 			priors::GradientHessian gh;
 			computeGradientAndHessian(index, &gh.first, &gh.second);
-			if (!(gh.second >= 0.0)) {
-				return false; // negative or NaN curvature: do not mask POOR_BLR_STEP
+			if (std::isnan(gh.second)) {
+				return false; // NaN curvature: do not mask POOR_BLR_STEP
 			}
+			gh.second = std::max(gh.second, 0.0); // a negative curvature is rounding (a step treats it as 0); keep the gradient
 			const double rawDelta = boundedDelta(gh, index);
 			const double scaled = scaledKktResidual(index, rawDelta, gh);
 			if (std::isnan(scaled)) {
@@ -1113,7 +1114,8 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 		}
 	}
 
-	// D5: with a prior "none" on every free coefficient, a separated fit is ILLCONDITIONED; otherwise it is SUCCESS.
+	// D5: with a prior "none" on every free coefficient, a separated fit is ILLCONDITIONED; otherwise it has the flag of
+	// the fit of the other coefficients.
 	// Either way the divergent coefficients stay at their limit, so the state, the log likelihood, the other
 	// coefficients' intervals and profiles are those of the limit, and the divergent coefficients are reported.
 	// A fold fit of the cross-validation search is treated as one with a prior, so that it is scored at the limit: with
@@ -1124,11 +1126,8 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 			double precision = 0.0;
 			allNone = fixBeta[j] || (jointPrior->getNormalPrecision(j, &precision) && precision == 0.0);
 		}
-		const bool failed = lastReturnFlag == ILLCONDITIONED;
 		if (allNone && !arguments.crossValidationFold) {
 			lastReturnFlag = ILLCONDITIONED;
-		} else if (!failed) {
-			lastReturnFlag = SUCCESS;
 		}
 	}
 }
@@ -1732,10 +1731,11 @@ bool CyclicCoordinateDescent::performCheckConvergence(int convergenceType,
         } else {
             conv = computeConvergenceCriterion(thisObjFunc, *lastObjFunc);
             // (under lower bounds, a first cycle that moves nothing because every coefficient is optimal where it
-            // started — typically covariates at their bound and an intercept at its warm start — is the optimum)
+            // started — typically covariates at their bound and an intercept at its warm start — is the optimum; so
+            // is one of a separated fit, whose divergent coefficients are pinned, when only they would have moved)
             if (conv == 0.0 && iteration == 1 && convergenceType != ONE_STEP &&
                 !std::all_of(std::begin(fixBeta), std::end(fixBeta), [](bool fixed) { return fixed; }) &&
-                !(anyLowerBound() && isOptimalAtBounds())
+                !((anyLowerBound() || !divergentCoefficients.empty()) && isOptimalAtBounds())
             ) {
                 std::ostringstream stream;
                 stream << "\nWarning: BLR gradient is ill-conditioned\n"
