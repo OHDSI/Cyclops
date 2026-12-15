@@ -1,0 +1,6 @@
+coverage:
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 0.1% # a few C++ lines flip between covered and uncovered from one build of the same code to the next
