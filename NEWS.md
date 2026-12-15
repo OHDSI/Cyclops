@@ -546,15 +546,18 @@ Changes:
    in `createCyclopsData()`, in `convertToCyclopsData()` and, for data loaded through SQL, when the model is fit.
    The data were built without an error, and `fitCyclopsModel()` then crashed R. In Python,
    `CyclopsData.from_arrays()` and `CyclopsModel()` raise an error too
-87. `fitCyclopsModel(warnings = FALSE)` also holds for the fits that a control from
-   `createAutoGridCrossValidationControl()` or `createWeightBasedSearchControl()` runs. They gave their warnings
-   regardless, such as "Excluding intercept from regularization" once per grid point and once for the refit
 86. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
    `rowId` instead of `covariateId` loaded as one covariate per value, and the fit returned `SUCCESS` with wrong
    coefficients and no message: with 200 rows and 2 covariates, 401 coefficients instead of 3. Outcomes with an
    unsorted `stratumId` stopped with "All columns must be sorted first by stratumId". Outcomes not in `rowId` order
    are now sorted, so `predict()` returns them, and `fitCyclopsModel(weights = )` takes them, in that order (within
    strata, if given), as for `"lr"` and `"clr"`
+87. `fitCyclopsModel(warnings = FALSE)` also holds for the fits that a control from
+   `createAutoGridCrossValidationControl()` or `createWeightBasedSearchControl()` runs. They gave their warnings
+   regardless, such as "Excluding intercept from regularization" once per grid point and once for the refit
+88. `fitCyclopsModel(computeDevice = )` also holds for the fits that a control from
+   `createAutoGridCrossValidationControl()` or `createWeightBasedSearchControl()` runs. They ran on the CPU whatever
+   the device, without a message, even for a device that does not exist
 
 Cyclops v3.8.0
 ==============
