@@ -514,6 +514,13 @@ Changes:
 77. `createAutoGridCrossValidationControl(refitAtMaximum = FALSE)` returns a fit at the selected parameters: one fit,
    without repeating the cross-validation of the best grid point as `refitAtMaximum = TRUE` does. It returned a list
    without a fit, only the search results, with the warning "Coercing LHS to a list"
+81. `modelType` `"lr"`, `"pr"` and `"ls"` no longer write past the end of their work vectors when the data have
+   strata: from `strata()` or `pid` in `createCyclopsData()`, `stratum_label` in `readCyclopsData()`, or `stratumId`
+   in `convertToCyclopsData(modelType = "ls")`. This often crashed R, and fits that survived could be wrong with
+   `return_flag` `"SUCCESS"`: the log likelihood of `"pr"`, and so its `confint()` and profile likelihoods, and in
+   Cyclops 3.7.1 also the coefficients of `"lr"`. Strata still do not change the model; they only group rows for
+   `selectorType = "byPid"`, which `"auto"` picks for `"ls"` without subjects (see 82) with fewer rows per stratum
+   than strata
 82. `selectorType = "auto"` picks `"bySubject"` for `"ls"` data with subjects (see 29), with or without strata, as
    for `"lr"` and `"pr"`. It picked `"byPid"`, which without strata is by row: cross-validation split the rows of a
    subject over folds, and `runBootstrap()` resampled them one by one, which can make standard errors too small. Such
