@@ -541,6 +541,7 @@ fitCyclopsModel <- function(cyclopsData,
                                returnEstimates = returnEstimates,
                                startingCoefficients = startingCoefficients,
                                fixedCoefficients = fixedCoefficients,
+                               warnings = warnings,
                                computeDevice = computeDevice))
     }
 
