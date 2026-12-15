@@ -500,6 +500,11 @@ Changes:
    separation when a separated fit stopped short of its optimum (see 72). A fit that is refit, with or without
    cross-validation, also leaves its warning of separation to the refit, so a separated fit no longer warns of the
    separation twice
+77. a prior from `createParameterizedPrior(useCrossValidation = TRUE)` is refit at the values cross-validation
+   selected. The refit under `"lange"` of a final fit that returns `POOR_BLR_STEP` started again from the prior's
+   initial `values` and returned the coefficients of those, with the initial values in `fit$variance` (Cyclops 3.7
+   repeated the whole cross-validation there). So did a fit with the `fit$prior` of a cross-validated fit, whether
+   that fit was refit or not. Results with such priors change only in these two cases
 
 Cyclops v3.8.0
 ==============
