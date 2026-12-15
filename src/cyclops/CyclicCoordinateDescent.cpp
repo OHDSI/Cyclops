@@ -1115,7 +1115,9 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 
 	// D5: with a prior "none" on every free coefficient, a separated fit is ILLCONDITIONED; otherwise it is SUCCESS.
 	// Either way the divergent coefficients stay at their limit, so the state, the log likelihood, the other
-	// coefficients' intervals and profiles are those of the limit, and the divergent coefficients are reported
+	// coefficients' intervals and profiles are those of the limit, and the divergent coefficients are reported.
+	// A fold fit of the cross-validation search is treated as one with a prior, so that it is scored at the limit: with
+	// a prior on no free coefficient the rule would fail every separated fold, though the variance changes none of them
 	if (!divergentCoefficients.empty() && !syncCV) {
 		bool allNone = true;
 		for (int j = 0; j < J && allNone; ++j) {
@@ -1123,7 +1125,7 @@ void CyclicCoordinateDescent::update(const ModeFindingArguments& arguments) {
 			allNone = fixBeta[j] || (jointPrior->getNormalPrecision(j, &precision) && precision == 0.0);
 		}
 		const bool failed = lastReturnFlag == ILLCONDITIONED;
-		if (allNone) {
+		if (allNone && !arguments.crossValidationFold) {
 			lastReturnFlag = ILLCONDITIONED;
 		} else if (!failed) {
 			lastReturnFlag = SUCCESS;
