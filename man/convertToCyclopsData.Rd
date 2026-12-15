@@ -63,8 +63,8 @@ convertToCyclopsData(
 \item{covariates}{A data frame or ffdf object containing the covariates with predefined columns (see below),
 or, for \code{"lr"} and \code{"pr"} models with data-frame outcomes, a sparse matrix (see below).}
 
-\item{modelType}{Cyclops model type. Current supported types are "pr", "cpr", lr", "clr", "cox", "cox_counting"
-or "plr" (pooled logistic regression; see Details)}
+\item{modelType}{Cyclops model type. Current supported types are "ls", "pr", "cpr", "lr", "clr", "cox",
+"cox_counting" or "plr" (pooled logistic regression; see Details)}
 
 \item{timeEffectMap}{A data frame or ffdf object containing the convariates that have time-varying effects on the outcome
 (for \code{"plr"} models, the time x covariate interactions; see Details)}
