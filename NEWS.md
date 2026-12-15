@@ -517,7 +517,7 @@ Changes:
    fits can change, `minCVData` counts subjects for them, and `cvFolds` must keep the rows of a subject in one fold
 83. `returnCvPredictions = TRUE` with data from `createCyclopsData(y = , dx = )` without row names in `dx` returns
    the row numbers as `rowId`; it stopped with "arguments imply differing number of rows" after the cross-validation
-85. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
+86. `convertToCyclopsData(modelType = "ls")` sorts its input, as it does for the other models. Covariates ordered by
    `rowId` instead of `covariateId` loaded as one covariate per value, and the fit returned `SUCCESS` with wrong
    coefficients and no message: with 200 rows and 2 covariates, 401 coefficients instead of 3. Outcomes with an
    unsorted `stratumId` stopped with "All columns must be sorted first by stratumId". Outcomes not in `rowId` order
