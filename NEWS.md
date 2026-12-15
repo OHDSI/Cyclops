@@ -527,6 +527,9 @@ Changes:
    in `createCyclopsData()`, in `convertToCyclopsData()` and, for data loaded through SQL, when the model is fit.
    The data were built without an error, and `fitCyclopsModel()` then crashed R. In Python,
    `CyclopsData.from_arrays()` and `CyclopsModel()` raise an error too
+88. `fitCyclopsModel(computeDevice = )` also holds for the fits that a control from
+   `createAutoGridCrossValidationControl()` or `createWeightBasedSearchControl()` runs. They ran on the CPU whatever
+   the device, without a message, even for a device that does not exist
 
 Cyclops v3.8.0
 ==============
