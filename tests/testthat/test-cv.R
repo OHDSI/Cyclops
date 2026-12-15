@@ -292,3 +292,26 @@ test_that("Auto cvRepetitions", {
 
     expect_equal(fit$cvRepetitions, 4)
 })
+
+test_that("warnings = FALSE holds for the fits that a control with a setHook runs", {
+    set.seed(1)
+    n <- 200
+    x <- rnorm(n)
+    y <- rbinom(n, 1, plogis(0.5 * x))
+    fit <- function(prior, control, ...) {
+        fitCyclopsModel(createCyclopsData(y ~ x, modelType = "lr"), prior = prior, control = control, ...)
+    }
+    # both priors cover the intercept, so each fit warns that it excludes it
+    gridPrior <- createParameterizedPrior(c("laplace", "laplace"), function(x) { list(c(0, x[1]), c(0, x[1] * x[2])) },
+                                          values = c(1, 1), useCrossValidation = TRUE)
+    gridControl <- createAutoGridCrossValidationControl(outerGrid = c(0.5, 1), fold = 5, cvRepetitions = 1, seed = 1,
+                                                        noiseLevel = "silent")
+    expect_warning(fit(gridPrior, gridControl), "Excluding intercept")
+    expect_no_warning(fit(gridPrior, gridControl, warnings = FALSE))
+
+    weightPrior <- createPrior("laplace", useCrossValidation = TRUE)
+    weightControl <- createWeightBasedSearchControl(noiseLevel = "silent")
+    weights <- rep(c(1, 1, 1, 0), n / 4)
+    expect_warning(fit(weightPrior, weightControl, weights = weights), "Excluding intercept")
+    expect_no_warning(fit(weightPrior, weightControl, weights = weights, warnings = FALSE))
+})
