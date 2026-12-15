@@ -500,7 +500,7 @@ Changes:
    separation when a separated fit stopped short of its optimum (see 72). A fit that is refit, with or without
    cross-validation, also leaves its warning of separation to the refit, so a separated fit no longer warns of the
    separation twice
-78. `createAutoGridCrossValidationControl()` no longer stops with "$ operator is invalid for atomic vectors" when
+79. `createAutoGridCrossValidationControl()` no longer stops with "$ operator is invalid for atomic vectors" when
    grid points tie for the best predictive log-likelihood, as when two small variances both hold their coefficients
    at 0 or a value is in the grid twice; it selects the first of them
 
