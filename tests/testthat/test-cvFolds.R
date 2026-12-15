@@ -64,6 +64,25 @@ test_that("random folds report the folds they used", {
     expect_equal(coef(fit), coef(plain))
 })
 
+test_that("out-of-fold predictions of a matrix without row names have the row numbers as rowId", {
+    set.seed(8)
+    n <- 200
+    x <- matrix(rnorm(n * 2), n, 2)
+    y <- rbinom(n, 1, plogis(x[, 1]))
+    fit <- function(x, ...) {
+        fitCyclopsModel(createCyclopsData(y = y, dx = Matrix::Matrix(x), modelType = "lr"), prior, control,
+                        returnCvPredictions = TRUE, ...)$cvPredictions
+    }
+    random <- fit(x)
+    expect_equal(random$rowId, seq_len(n))
+    expect_false(anyNA(random$prediction))
+    expect_equal(fit(x, cvFolds = random$fold), random) # given folds
+
+    named <- fit(matrix(x, n, 2, dimnames = list(paste0("r", seq_len(n)), NULL)))
+    expect_equal(named$rowId, paste0("r", seq_len(n)))
+    expect_equal(named[, -1], random[, -1])
+})
+
 test_that("rows with weight 0 may lack a fold and get no prediction", {
     d <- foldData()
     weights <- rep(1, 3000)
