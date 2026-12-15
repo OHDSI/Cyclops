@@ -106,6 +106,25 @@ test_that("Grid in R and auto-search in C++", {
 
 })
 
+test_that("Auto-grid cross-validation takes the first of grid points that tie for the best score", {
+    set.seed(1)
+    n <- 200
+    x <- matrix(rbinom(2 * n, 1, 0.5), n, 2)
+    y <- rbinom(n, 1, 0.4)
+    # holds both coefficients at 0 wherever the search looks, so every grid point has exactly the same score
+    prior <- createParameterizedPrior(c("laplace", "laplace"), function(x) { list(c(0, 1e-8), c(0, x[2])) },
+                                      values = c(1, 1), useCrossValidation = TRUE)
+    fit <- fitCyclopsModel(createCyclopsData(y ~ x - 1, modelType = "lr"), prior = prior,
+                           control = createAutoGridCrossValidationControl(outerGrid = c(1e-8, 1e-7), fold = 5,
+                                                                          cvRepetitions = 1, seed = 1,
+                                                                          algorithm = "ccd", convergenceType = "lange",
+                                                                          noiseLevel = "silent"))
+    scores <- sapply(fit$searchResults, function(result) { result$cvInfo$ordinate })
+    expect_identical(scores[1], scores[2])
+    expect_equal(Cyclops:::getCrossValidationInfo(fit)$point[2], 1e-8)
+    expect_equal(unname(coef(fit, ignoreConvergence = TRUE)), c(0, 0))
+})
+
 test_that("Specify starting variance with auto-search", {
     skip_on_cran() # Do not run on CRAN
     skip("Do not run")

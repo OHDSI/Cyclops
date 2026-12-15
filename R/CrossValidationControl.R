@@ -98,7 +98,7 @@ createAutoGridCrossValidationControl <- function(outerGrid,
                                 fit$cvInfo$ordinate
                             })
 
-        whichMax <- which(gridEvals == max(gridEvals))
+        whichMax <- which.max(gridEvals) # the first of tied grid points
         cvInfo <- searchResults[[whichMax]]$cvInfo
 
         if (refitAtMaximum) {
