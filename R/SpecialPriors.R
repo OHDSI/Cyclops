@@ -37,9 +37,9 @@
 createNonSeparablePrior <- function(maxIterations = 10,
                                     ...) {
 
-    fitHook <- function(...) {
+    fitHook <- function(..., warnings = TRUE) {
       # closure to capture fitCyclopsModel control
-      nonSeparableHook(maxIterations, ...)
+      nonSeparableHook(maxIterations, ..., warnings = warnings)
     }
 
     prior <- createPrior(priorType = "none")
@@ -59,7 +59,8 @@ nonSeparableHook <- function(
                     forceNewObject,
                     returnEstimates,
                     startingCoefficients,
-                    fixedCoefficients) {
+                    fixedCoefficients,
+                    warnings) {
 
     prior <- createPrior(priorType = "none")
 
@@ -76,7 +77,8 @@ nonSeparableHook <- function(
                                         prior = prior,
                                         control, weights, forceNewObject, returnEstimates,
                                         startingCoefficients,
-                                        fixedCoefficients = separable)
+                                        fixedCoefficients = separable,
+                                        warnings = warnings)
 
         if (fit$return_flag == "ILLCONDITIONED") {
             beta <- coef(fit, ignoreConvergence = TRUE) # divergent coefficients stay at their limit (D5)

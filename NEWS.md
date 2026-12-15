@@ -555,6 +555,9 @@ Changes:
    unsorted `stratumId` stopped with "All columns must be sorted first by stratumId". Outcomes not in `rowId` order
    are now sorted, so `predict()` returns them, and `fitCyclopsModel(weights = )` takes them, in that order (within
    strata, if given), as for `"lr"` and `"clr"`
+89. `fitCyclopsModel(warnings = FALSE)` also holds for the fits of `createNonSeparablePrior()`, which gave their
+   warnings regardless. A prior's `fitHook` that names an argument `warnings` gets it; other hooks are called as
+   before, so the fits of BrokenAdaptiveRidge 1.0.2 and IterativeHardThresholding 1.0.3 still give their warnings
 
 Cyclops v3.8.0
 ==============
