@@ -545,8 +545,11 @@ void ModelSpecifics<BaseModel,RealType>::setWeights(double* inWeights, double *c
         hNtoK.resize(N + 1);
         int n = 0;
         for (size_t k = 0; k < K;) {
-            while (hKWeight[k] == static_cast<RealType>(0)) {
+            while (k < K && hKWeight[k] == static_cast<RealType>(0)) {
                 ++k;
+            }
+            if (k == K) { // all weights are 0, so N = 0 and only hNtoK[0] = K is set
+                break;
             }
             hNtoK[n] = k;
             int currentPid = hPid[k];

@@ -364,6 +364,7 @@ convertToCyclopsData.data.frame <- function(outcomes,
                            rowId = outcomes$rowId,
                            y = outcomes$y,
                            time = if (hasOffset) outcomes$offset else if ("time" %in% colnames(outcomes)) outcomes$time else NULL)
+    .checkSccsTime(dataPtr)
 
     if (modelType == "cox_counting" && "startTime" %in% colnames(outcomes)) {
         .loadCyclopsDataStartTime(dataPtr, outcomes$startTime)
@@ -600,6 +601,7 @@ convertToCyclopsData.tbl_dbi <- function(outcomes,
                            rowId = outcomes$rowId,
                            y = outcomes$y,
                            time = if (hasOffset) outcomes$offset else if ("time" %in% colnames(outcomes)) (select(outcomes, time) %>% pull()) else NULL)
+    .checkSccsTime(dataPtr)
 
     if (modelType == "cox_counting" && "startTime" %in% colnames(outcomes)) {
         .loadCyclopsDataStartTime(dataPtr, outcomes$startTime)

@@ -517,6 +517,13 @@ Changes:
    fits can change, `minCVData` counts subjects for them, and `cvFolds` must keep the rows of a subject in one fold
 83. `returnCvPredictions = TRUE` with data from `createCyclopsData(y = , dx = )` without row names in `dx` returns
    the row numbers as `rowId`; it stopped with "arguments imply differing number of rows" after the cross-validation
+84. `modelType = "fgr"` no longer reads past the end of its weights when all of them are 0, which could crash R.
+   Cross-validation does this without weights of the user's: `selectorType = "byPid"` with fewer strata than folds
+   leaves folds without rows
+85. `modelType = "sccs"` without the time at risk of each row (`time`, its offset) stops with an error that says so,
+   in `createCyclopsData()`, in `convertToCyclopsData()` and, for data loaded through SQL, when the model is fit.
+   The data were built without an error, and `fitCyclopsModel()` then crashed R. In Python,
+   `CyclopsData.from_arrays()` and `CyclopsModel()` raise an error too
 
 Cyclops v3.8.0
 ==============
