@@ -450,3 +450,31 @@ test_that("a fitHook that names the fold arguments without defaults is called wi
     }
     expect_equal(fitCyclopsModel(d$data(), prior), list(folds = TRUE, predictions = FALSE))
 })
+
+test_that("a fitHook that names warnings gets it, and other fitHooks are called without it", {
+    d <- foldData()
+    prior <- createPrior("laplace", variance = 0.05)
+    prior$fitHook <- function(..., warnings) warnings
+    expect_false(fitCyclopsModel(d$data(), prior, warnings = FALSE))
+    expect_true(fitCyclopsModel(d$data(), prior))
+    prior$fitHook <- function(..., cvFolds, returnCvPredictions, warnings) list(folds = cvFolds, warnings = warnings)
+    expect_equal(fitCyclopsModel(d$data(), prior, cvFolds = d$folds, returnCvPredictions = TRUE, warnings = FALSE),
+                 list(folds = d$folds, warnings = FALSE))
+
+    # as in BrokenAdaptiveRidge 1.0.2: ... goes to a function without the argument
+    inner <- function(cyclopsData, prior, control, weights, forceNewObject, returnEstimates, startingCoefficients,
+                      fixedCoefficients) "called"
+    prior$fitHook <- function(...) inner(...)
+    expect_equal(fitCyclopsModel(d$data(), prior, warnings = FALSE), "called")
+})
+
+test_that("warnings = FALSE holds for the fits of createNonSeparablePrior()", {
+    x <- rep(c(0, 1), each = 20)
+    y <- c(rep(c(0, 1), 10), rep(1, 20)) # every row with x = 1 has an event
+    fit <- function(...) {
+        fitCyclopsModel(createCyclopsData(y ~ x, modelType = "lr"), prior = createNonSeparablePrior(), ...)
+    }
+    expect_warning(fit(), "Separation")
+    expect_no_warning(quiet <- fit(warnings = FALSE))
+    expect_true(is.na(coef(quiet)["x"]))
+})

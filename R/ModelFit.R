@@ -32,7 +32,8 @@
 #' @param returnEstimates Logical, return regression coefficient estimates in Cyclops model fit object
 #' @param startingCoefficients Vector of starting values for optimization
 #' @param fixedCoefficients Vector of booleans indicating if coefficient should be fix
-#' @param warnings Logical, report regularization warnings
+#' @param warnings Logical, report regularization warnings. A prior's \code{fitHook} gets it if it names an argument
+#'                \code{warnings}
 #' @param computeDevice String: Name of compute device to employ; defaults to \code{"native"} C++ on CPU
 #' @param cvFolds Cross-validation folds to use instead of random ones when the prior uses cross-validation, and
 #'                the folds of \code{returnCvPredictions} without it:
@@ -123,20 +124,24 @@ fitCyclopsModel <- function(cyclopsData,
         }
         hookArguments <- names(formals(prior$fitHook))
         takesFolds <- all(c("cvFolds", "returnCvPredictions") %in% hookArguments)
+        runHook <- prior$fitHook
+        if ("warnings" %in% hookArguments) { # likewise, only for a hook that names it
+            runHook <- function(...) prior$fitHook(..., warnings = warnings)
+        }
         if (takesFolds) {
-            return(prior$fitHook(cyclopsData, prior, control,
-                                 weights, forceNewObject, returnEstimates,
-                                 startingCoefficients, fixedCoefficients,
-                                 cvFolds = cvFolds, returnCvPredictions = returnCvPredictions))
+            return(runHook(cyclopsData, prior, control,
+                           weights, forceNewObject, returnEstimates,
+                           startingCoefficients, fixedCoefficients,
+                           cvFolds = cvFolds, returnCvPredictions = returnCvPredictions))
         }
         if (!returnCvPredictions) {
             if (!is.null(cvFolds)) {
                 stop("This prior's fitHook does not take cvFolds; use returnCvPredictions = TRUE for ",
                      "out-of-fold predictions on these folds")
             }
-            return(prior$fitHook(cyclopsData, prior, control,
-                                 weights, forceNewObject, returnEstimates,
-                                 startingCoefficients, fixedCoefficients))
+            return(runHook(cyclopsData, prior, control,
+                           weights, forceNewObject, returnEstimates,
+                           startingCoefficients, fixedCoefficients))
         }
     }
 

@@ -558,6 +558,9 @@ Changes:
 88. `fitCyclopsModel(computeDevice = )` also holds for the fits that a control from
    `createAutoGridCrossValidationControl()` or `createWeightBasedSearchControl()` runs. They ran on the CPU whatever
    the device, without a message, even for a device that does not exist
+89. `fitCyclopsModel(warnings = FALSE)` also holds for the fits of `createNonSeparablePrior()`, which gave their
+   warnings regardless. A prior's `fitHook` that names an argument `warnings` gets it; other hooks are called as
+   before, so the fits of BrokenAdaptiveRidge 1.0.2 and IterativeHardThresholding 1.0.3 still give their warnings
 
 Cyclops v3.8.0
 ==============
