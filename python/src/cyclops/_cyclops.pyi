@@ -119,6 +119,7 @@ class FitOptions:
     min_cv_data: int
     sync_cv: bool
     cv_search_direction: int
+    cv_up_step: float
     cv_convergence: ConvergenceKind | None
     cv_tolerance: float
     cv_folds_from_defaults: bool

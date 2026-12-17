@@ -292,6 +292,7 @@ class Control:
                 f"got {r['cv_search_direction']!r}"
             )
         options.cv_search_direction = directions[r["cv_search_direction"]]
+        options.cv_up_step = float(r["cv_up_step"])
         options.cv_convergence = (
             resolve(CONVERGENCE_KINDS, r["cv_convergence"], "convergence")
             if r["cv_convergence"] is not None else None

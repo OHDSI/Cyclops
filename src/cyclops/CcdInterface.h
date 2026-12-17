@@ -47,6 +47,7 @@ struct CrossValidationArguments {
     SelectorType selectorType;
     bool syncCV;
     int searchDirection;        // auto-search: 0 = up below variance 1 and down above (BBR), 1 = up, -1 = down
+    double upStep;              // auto-search multiplicative step when increasing variance (> 1; 10 for legacy)
     int foldConvergenceType;    // fold fits only; -1 = as the final fit
     double foldTolerance;       // fold fits only; <= 0 = as the final fit
     bool foldsFromDefaults = false; // "auto" whose fold criterion is the default: folds stop as coordinate descent's
@@ -72,6 +73,7 @@ struct CrossValidationArguments {
         selectorType(SelectorType::BY_PID),
 		syncCV(false),
 		searchDirection(0),
+		upStep(10.0),
 		foldConvergenceType(-1),
 		foldTolerance(-1.0),
 		foldMaxIterations(-1),

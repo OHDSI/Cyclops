@@ -424,6 +424,7 @@ PYBIND11_MODULE(_cyclops, m) {
         .def_readwrite("fallback_tolerance", &FitOptions::fallback_tolerance)
         .def_readwrite("fallback_max_iterations", &FitOptions::fallback_max_iterations)
         .def_readwrite("cv_search_direction", &FitOptions::cv_search_direction)
+        .def_readwrite("cv_up_step", &FitOptions::cv_up_step)
         .def_readwrite("cv_convergence", &FitOptions::cv_convergence)
         .def_readwrite("cv_tolerance", &FitOptions::cv_tolerance)
         .def_readwrite("cv_folds_from_defaults", &FitOptions::cv_folds_from_defaults)
@@ -718,6 +719,7 @@ PYBIND11_MODULE(_cyclops, m) {
               d["cv_max_iterations"] = r.cvMaxIterations;
               d["cv_min_iterations"] = r.cvMinIterations;
               d["cv_search_direction"] = r.cvSearchDirection;
+              d["cv_up_step"] = r.cvUpStep;
               d["cv_refine"] = r.cvRefine;
               d["cv_null_model_bound"] = r.cvNullModelBound;
               d["cv_warm_start"] = r.cvWarmStart;
