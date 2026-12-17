@@ -561,6 +561,11 @@ Changes:
 89. `fitCyclopsModel(warnings = FALSE)` also holds for the fits of `createNonSeparablePrior()`, which gave their
    warnings regardless. A prior's `fitHook` that names an argument `warnings` gets it; other hooks are called as
    before, so the fits of BrokenAdaptiveRidge 1.0.2 and IterativeHardThresholding 1.0.3 still give their warnings
+90. Default L1 and elastic-net logistic cross-validation search folds under `algorithm = "auto"` with active-set
+   cycling (`activeSetEvery > 0`, default for `>= 1000` covariates, on `"lr"` and `"plr"` with `plrCostModel = "lr"`)
+   now use the kkt-guided active-set coordinate-descent path of 59 (with rent-then-buy prox-Newton fallback if
+   coordinate descent stalls), while final fits, `returnCvPredictions` refits, narrow models (`activeSetEvery == 0`),
+   default `"plr"`, and explicit fold criteria keep the Newton-first path
 
 Cyclops v3.8.0
 ==============
